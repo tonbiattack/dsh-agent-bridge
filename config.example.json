@@ -1,0 +1,59 @@
+{
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8787,
+    "publicUrl": "https://dsh-bridge.example-tailnet.ts.net",
+    "allowNonLoopback": false,
+    "requestTimeoutMs": 30000,
+    "maxBodyBytes": 262144,
+    "shutdownGraceMs": 10000
+  },
+  "auth": {
+    "tokens": [
+      {
+        "name": "muse",
+        "scopes": ["read", "execute", "cancel"],
+        "tokenEnv": "DSH_BRIDGE_TOKEN"
+      }
+    ],
+    "devNoAuth": false,
+    "requestsPerMinute": 60
+  },
+  "workspaces": [
+    {
+      "id": "demo",
+      "name": "Demo workspace",
+      "path": "C:/work/demo",
+      "description": "The only project this bridge may touch.",
+      "allowed": true
+    }
+  ],
+  "adapter": {
+    "kind": "real",
+    "provider": "deepseek-official",
+    "model": "deepseek-flash",
+    "dsh": {
+      "command": "dsh",
+      "args": [],
+      "profile": "sdk",
+      "startupTimeoutMs": 30000,
+      "turnTimeoutMs": 300000,
+      "shutdownTimeoutMs": 5000
+    },
+    "mock": {
+      "stepDelayMs": 40
+    }
+  },
+  "limits": {
+    "maxConcurrentTasks": 2,
+    "maxQueueSize": 20,
+    "maxPromptChars": 20000,
+    "maxEventsPerTask": 5000
+  },
+  "store": {
+    "path": "./data/bridge.sqlite"
+  },
+  "logging": {
+    "level": "info"
+  }
+}
