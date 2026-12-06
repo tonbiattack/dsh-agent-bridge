@@ -169,8 +169,8 @@ export class DshSdkAdapter implements DshAdapter {
     try {
       await connection.request('initialize', {
         cwd: context.workspace.cwd,
-        provider: this.config.provider,
-        model: this.config.model,
+        provider: context.provider ?? this.config.provider,
+        model: context.model ?? this.config.model,
         approvalRequests: true,
         capabilities: { userQuestions: false },
         ...(this.config.reasoningEffort === undefined ? {} : { reasoningEffort: this.config.reasoningEffort }),

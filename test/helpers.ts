@@ -159,6 +159,8 @@ function toTaskRecord(view: Record<string, unknown>): TaskRecord {
     clientRequestId: (view.client_request_id as string | null | undefined) ?? null,
     requestFingerprint: '',
     prompt: '',
+    provider: (view.provider as string | null | undefined) ?? null,
+    model: (view.model as string | null | undefined) ?? null,
     createdAt: view.created_at as string,
     updatedAt: view.updated_at as string,
     startedAt: (view.started_at as string | null | undefined) ?? null,
