@@ -45,6 +45,7 @@ export class BridgeApp {
         model: this.config.adapter.model,
         supports_cancel: this.adapter.supportsCancel,
         supports_resume: this.adapter.supportsResume,
+        supports_model_override: true,
       },
       features: {
         workspaces: true,
@@ -53,6 +54,7 @@ export class BridgeApp {
         session_discovery: false,
         task_events: true,
         idempotency: true,
+        provider_override: true,
         cancel: this.adapter.supportsCancel,
         waiting_for_input: false,
         result_after_restart: false,
@@ -177,7 +179,9 @@ export class BridgeApp {
       const workspaceId = requireString(body.workspace_id, 'workspace_id')
       const prompt = requireString(body.prompt, 'prompt')
       const clientRequestId = optionalString(body.client_request_id, 'client_request_id')
-      const result = this.manager.submitNew({ workspaceId, prompt, clientRequestId })
+      const provider = optionalString(body.provider, 'provider')
+      const model = optionalString(body.model, 'model')
+      const result = this.manager.submitNew({ workspaceId, prompt, clientRequestId, provider, model })
       this.sendTaskAccepted(response, result, requestId)
       return
     }
@@ -227,7 +231,9 @@ export class BridgeApp {
       const body = await readJsonBody(request, this.config.server.maxBodyBytes)
       const prompt = requireString(body.prompt, 'prompt')
       const clientRequestId = optionalString(body.client_request_id, 'client_request_id')
-      const result = this.manager.submitFollowUp(rest[0] as string, { prompt, clientRequestId })
+      const provider = optionalString(body.provider, 'provider')
+      const model = optionalString(body.model, 'model')
+      const result = this.manager.submitFollowUp(rest[0] as string, { prompt, clientRequestId, provider, model })
       this.sendTaskAccepted(response, result, requestId)
       return
     }

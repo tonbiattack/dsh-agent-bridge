@@ -175,8 +175,8 @@ function resolveAdapter(raw: Record<string, unknown> | undefined, baseDir: strin
   const patch = asOptionalString(dshRecord.patch, 'adapter.dsh.patch')
   const args = optionalArray(dshRecord.args, 'adapter.dsh.args').map((value, index) => asString(value, `adapter.dsh.args[${index}]`))
 
-  const provider = asOptionalString(record.provider, 'adapter.provider')?.trim() || 'deepseek-official'
-  const model = asOptionalString(record.model, 'adapter.model')?.trim() || 'deepseek-flash'
+  const provider = asOptionalString(record.provider, 'adapter.provider')?.trim() || 'opencode-go'
+  const model = asOptionalString(record.model, 'adapter.model')?.trim() || 'deepseek-v4.1-flash'
   if (kind === 'real' && provider.length === 0) fail('adapter.provider', 'must not be empty for the real adapter')
 
   if (patch !== undefined) {

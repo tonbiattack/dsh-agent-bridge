@@ -71,20 +71,35 @@ test('scopes and the workspace allowlist are enforced', async () => {
 test('a new task completes with a trustworthy result and replayable events', async () => {
   await withServer(async (context) => {
     const created = await api(context, 'POST', '/v1/tasks', {
-      body: { workspace_id: 'demo', prompt: 'summarize the repo', client_request_id: 'idem-1' },
+      body: {
+        workspace_id: 'demo',
+        prompt: 'summarize the repo',
+        client_request_id: 'idem-1',
+        provider: 'commandcode',
+        model: 'stealth/glyph-cluster:free',
+      },
     })
     assert.equal(created.status, 202)
     assert.equal(created.body.replayed, false)
     const taskId = taskIdOf(created)
     const sessionId = created.body.session_id
     assert.ok(typeof sessionId === 'string' && sessionId.startsWith('session-'))
+    const createdTask = created.body.task as { provider: string; model: string }
+    assert.equal(createdTask.provider, 'commandcode')
+    assert.equal(createdTask.model, 'stealth/glyph-cluster:free')
 
     const task = await waitForStatus(context, taskId, 'succeeded')
     assert.equal(task.finishReason, 'completed')
     assert.match(task.resultSummary ?? '', /Mock result for: summarize the repo/)
 
     const replay = await api(context, 'POST', '/v1/tasks', {
-      body: { workspace_id: 'demo', prompt: 'summarize the repo', client_request_id: 'idem-1' },
+      body: {
+        workspace_id: 'demo',
+        prompt: 'summarize the repo',
+        client_request_id: 'idem-1',
+        provider: 'commandcode',
+        model: 'stealth/glyph-cluster:free',
+      },
     })
     assert.equal(replay.status, 200)
     assert.equal(replay.body.replayed, true)

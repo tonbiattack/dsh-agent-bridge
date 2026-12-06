@@ -65,6 +65,20 @@ MVP 時点の判断と理由。変更するときは日付と理由を追記す�
 - 平文 `token` はローカル開発用。長さ 32 文字以上を強制する。
 - ワークスペースは `realpath` で正規化し、API にはパスを返さない（ID のみ）。
 
+## モデルルート: DSH の外部 provider を使う
+
+- ブリッジ自身はモデル API を直接叩かない。DSH の sdk プロファイルに登録された
+  provider ルート（既定 `opencode-go`、任意で `commandcode` など）をそのまま使う。
+- DSH の `llm-pi-ai` 設定だけではルートが登録されない。profile へ
+  `@sagmans/dsh-provider-extra` / `@mars-sea/dsh-commandcode-provider` を
+  `dsh plugin --profile sdk add` で入れる必要がある（資格情報は DSH のストア）。
+- タスク単位で `provider` / `model` を上書きできる。Muse 側が「重い作業は
+  deepseek-v4-pro、軽い作業は無料枠」のように選べる。上書き値はタスクに保存し、
+  `GET /v1/tasks/{id}` で返す。冪等性の指紋にも含める。
+- 既定を `deepseek-official` にしない理由: この環境では API キー未設定で
+  `MISSING_CREDENTIAL` になり、実運用のルート（OpenCode Go / Command Code）と
+  一致しないため。
+
 ## Issue #7（MCP / 完了通知）: 今回は採用しない
 
 - **MCP ツール**: REST と同じ権限・冪等性・監査が必要で、ツール面を増やすと

@@ -107,6 +107,25 @@ dsh sdk
   差し替えられるようアダプタ境界を分離してある。
 - **MCP**: ツール呼び出しは REST と同等の権限・冪等性が必要。MVP では採用せず Issue #7 で判断。
 
+## モデルルートの注意（2026-12-07 追記）
+
+`dsh --profile sdk` の既定構成には `deepseek-official` / `deepseek-account` しか
+ルートが無く、`llm-pi-ai` の `providers` に `logfare` 等を足しても
+`no adapter registered for provider "logfare"` になる。OpenCode Go / Command Code は
+プロファイルへ provider プラグインを入れる必要がある:
+
+```powershell
+dsh plugin --profile sdk add "@sagmans/dsh-provider-extra@0.8.1"
+dsh plugin --profile sdk add "@mars-sea/dsh-commandcode-provider@0.18.0"
+```
+
+導入後は `dsh --profile sdk --dump-config` に `dsh-provider-extra` と
+`llm-commandcode` が現れ、`opencode-go` / `commandcode` ルートが使える。
+実測（2026-12-07）: `opencode-go/deepseek-v4.1-flash` と
+`commandcode/stealth/glyph-cluster:free` の両方で `turn/end` completed を確認。
+API キーは `~/.dsh/.credentials.yaml` の資格情報ストアから読まれる
+（環境変数 `OPENCODE_API_KEY` / `COMMANDCODE_API_KEY` でも可）。
+
 ## 再現手順
 
 ```powershell

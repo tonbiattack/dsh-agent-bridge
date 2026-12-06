@@ -17,11 +17,15 @@ export interface SubmitNewRequest {
   workspaceId: string
   prompt: string
   clientRequestId: string | null
+  provider?: string | null
+  model?: string | null
 }
 
 export interface SubmitFollowUpRequest {
   prompt: string
   clientRequestId: string | null
+  provider?: string | null
+  model?: string | null
 }
 
 export interface SubmitResult {
@@ -88,7 +92,9 @@ export class TaskManager {
     const workspace = this.requireAllowedWorkspace(request.workspaceId)
     const prompt = this.validatePrompt(request.prompt)
     const clientRequestId = this.validateClientRequestId(request.clientRequestId)
-    const fingerprint = this.fingerprint('new', workspace.id, null, prompt)
+    const provider = this.validateRouteName(request.provider, 'provider')
+    const model = this.validateRouteName(request.model, 'model')
+    const fingerprint = this.fingerprint('new', workspace.id, null, prompt, provider, model)
 
     if (clientRequestId !== null) {
       const replay = this.replayOrConflict(clientRequestId, fingerprint)
@@ -113,6 +119,8 @@ export class TaskManager {
       clientRequestId,
       requestFingerprint: fingerprint,
       prompt,
+      provider,
+      model,
       now,
       initialEvent: {
         type: 'task.created',
@@ -134,7 +142,9 @@ export class TaskManager {
     const workspace = this.requireAllowedWorkspace(session.workspaceId)
     const prompt = this.validatePrompt(request.prompt)
     const clientRequestId = this.validateClientRequestId(request.clientRequestId)
-    const fingerprint = this.fingerprint('followup', workspace.id, sessionId, prompt)
+    const provider = this.validateRouteName(request.provider, 'provider')
+    const model = this.validateRouteName(request.model, 'model')
+    const fingerprint = this.fingerprint('followup', workspace.id, sessionId, prompt, provider, model)
 
     if (clientRequestId !== null) {
       const replay = this.replayOrConflict(clientRequestId, fingerprint)
@@ -151,6 +161,8 @@ export class TaskManager {
       clientRequestId,
       requestFingerprint: fingerprint,
       prompt,
+      provider,
+      model,
       now,
       initialEvent: {
         type: 'task.created',
@@ -313,6 +325,8 @@ export class TaskManager {
         sessionId: task.sessionId,
         workspace,
         prompt: task.prompt,
+        provider: task.provider,
+        model: task.model,
         resumeSession: this.store.getSession(task.sessionId)?.dshSessionStarted ?? false,
         signal: controller.signal,
         emit: (type, data) => {
@@ -483,8 +497,28 @@ export class TaskManager {
     return workspace
   }
 
-  private fingerprint(kind: 'new' | 'followup', workspaceId: string, sessionId: string | null, prompt: string): string {
-    return sha256Hex(JSON.stringify({ kind, workspaceId, sessionId, prompt }))
+  private fingerprint(
+    kind: 'new' | 'followup',
+    workspaceId: string,
+    sessionId: string | null,
+    prompt: string,
+    provider: string | null,
+    model: string | null,
+  ): string {
+    return sha256Hex(JSON.stringify({ kind, workspaceId, sessionId, prompt, provider, model }))
+  }
+
+  private validateRouteName(value: string | null | undefined, field: string): string | null {
+    if (value === undefined || value === null) return null
+    const trimmed = value.trim()
+    if (trimmed === '') return null
+    if (trimmed.length > 200) {
+      throw new BridgeError('invalid_request', `${field} must be 200 characters or fewer`)
+    }
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:@/-]*$/.test(trimmed)) {
+      throw new BridgeError('invalid_request', `${field} contains unsupported characters`)
+    }
+    return trimmed
   }
 }
 

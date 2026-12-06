@@ -18,8 +18,20 @@ API: [`openapi/openapi.yaml`](openapi/openapi.yaml) / 運用手順: [`docs/OPERA
 | OS | Windows 10/11 |
 | Node.js | 24 以上（型ストリッピングと `node:sqlite` を使用。ビルド不要） |
 | DSH | `dsh` コマンドが解決でき、`sdk` プロファイルが使えること |
-| 認証情報 | `DEEPSEEK_API_KEY`、または DSH の資格情報ストアを `--patch` で有効化 |
+| 認証情報 | DSH の資格情報ストア（`~/.dsh/.credentials.yaml`）に provider のキーがあること |
 | ネットワーク | Tailscale（Serve で HTTPS 公開。Funnel は使わない） |
+
+このブリッジは DSH の **sdk プロファイル**を起動します。既定ルートは `opencode-go`
+（OpenCode Go サブスク）で、`commandcode` も使えます。sdk プロファイルへ provider
+プラグインを入れておいてください（初回のみ）:
+
+```powershell
+dsh plugin --profile sdk add "@sagmans/dsh-provider-extra@0.8.1"          # opencode-go
+dsh plugin --profile sdk add "@mars-sea/dsh-commandcode-provider@0.18.0"  # commandcode
+```
+
+`llm-pi-ai` の設定だけではルートが登録されません。`dsh --profile sdk --dump-config`
+で `llm-commandcode` / `dsh-provider-extra` が見えることを確認してください。
 
 ## クイックスタート
 
@@ -31,9 +43,8 @@ Copy-Item config.example.json config.json
 # トークンを作る（表示された値を環境変数へ）
 npm run token
 $env:DSH_BRIDGE_TOKEN = "<表示されたトークン>"
-$env:DEEPSEEK_API_KEY = "<DeepSeek の API キー>"   # 資格情報ストアを使う場合は不要
 
-npm run doctor          # 設定・ワークスペース・DSH 起動を確認
+npm run doctor          # 設定・ワークスペース・DSH 起動・既定 provider を確認
 npm start               # http://127.0.0.1:8787
 ```
 
@@ -82,6 +93,12 @@ Authorization: Bearer <token>
   "task": { "...": "..." }
 }
 ```
+
+`provider` / `model` を任意で付けると、そのタスクだけ別ルートにできます
+（例: `"provider": "commandcode", "model": "stealth/glyph-cluster:free"`）。
+省略すると `config.json` の `adapter.provider` / `adapter.model` を使います。
+同じ `client_request_id` で再送するときは `provider` / `model` も同じ値にしてください
+（違う値は `409 idempotency_conflict`）。
 
 ### 3. 状態と結果を読む
 
@@ -190,7 +207,7 @@ tailnet ACL で、許可した端末・ユーザーだけがこのノードの 4
 | `auth.tokens[]` | `tokenEnv` / `tokenSha256` / `token` のいずれか + `scopes` |
 | `workspaces[]` | `id`、`path`、`allowed`。`id` は API で使う |
 | `adapter.kind` | `real`（DSH SDK）または `mock`（テスト用） |
-| `adapter.provider` / `model` | DSH のモデル指定（既定 `deepseek-official` / `deepseek-flash`） |
+| `adapter.provider` / `model` | DSH の既定モデル（既定 `opencode-go` / `deepseek-v4.1-flash`） |
 | `adapter.dsh.command` | `dsh` の解決に失敗する場合に `node ...\lib\bin.js` を指定 |
 | `adapter.dsh.patch` | DSH プロファイルへ当てるパッチ（資格情報有効化など） |
 | `limits.*` | 同時実行数・キュー長・プロンプト長・イベント保持数 |
@@ -202,17 +219,21 @@ tailnet ACL で、許可した端末・ユーザーだけがこのノードの 4
 npm run check     # 型チェック + モックアダプタの単体・API テスト
 ```
 
-実際の DSH に対する E2E（任意）:
+実際の DSH に対する E2E（任意。既定は `opencode-go`）:
 
 ```powershell
 $env:DSH_BRIDGE_REAL_E2E = "1"
-$env:DEEPSEEK_API_KEY = "<key>"    # 残高のあるアカウントの場合
+npm run test:real
+
+# ルートを変える場合
+$env:DSH_BRIDGE_REAL_PROVIDER = "commandcode"
+$env:DSH_BRIDGE_REAL_MODEL = "stealth/glyph-cluster:free"
 npm run test:real
 ```
 
-E2E は「起動 → initialize → プロンプト → `turn/end` まで」を検証します。
-資格情報や残高が無い環境では、`MISSING_CREDENTIAL` / `ACCOUNT_QUOTA` を
-**失敗として正しく返すこと**を検証します（成功扱いにしない）。
+E2E は「起動 → initialize → プロンプト → `turn/end` まで」を検証し、
+モデルの最終応答が返ることを確認します。provider プラグインや資格情報が無い場合は
+`MISSING_CREDENTIAL` などの**失敗として返る**ことを確認してください（成功扱いにしない）。
 
 ## 制限と既知の事項
 

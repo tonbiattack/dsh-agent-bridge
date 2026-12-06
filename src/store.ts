@@ -17,6 +17,8 @@ interface TaskRow {
   client_request_id: string | null
   request_fingerprint: string
   prompt: string
+  provider: string | null
+  model: string | null
   created_at: string
   updated_at: string
   started_at: string | null
@@ -55,6 +57,8 @@ export interface CreateTaskInput {
   clientRequestId: string | null
   requestFingerprint: string
   prompt: string
+  provider?: string | null
+  model?: string | null
   now: string
   initialEvent: { type: string; data: unknown }
 }
@@ -128,6 +132,8 @@ export class TaskStore {
         client_request_id TEXT,
         request_fingerprint TEXT NOT NULL,
         prompt TEXT NOT NULL,
+        provider TEXT,
+        model TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         started_at TEXT,
@@ -156,6 +162,13 @@ export class TaskStore {
     if (!sessionColumns.some((column) => column.name === 'dsh_session_started')) {
       // Databases created by 0.1.0 before the column existed.
       this.db.exec('ALTER TABLE sessions ADD COLUMN dsh_session_started INTEGER NOT NULL DEFAULT 0')
+    }
+    const taskColumns = this.db.prepare('PRAGMA table_info(tasks)').all() as Array<{ name: string }>
+    if (!taskColumns.some((column) => column.name === 'provider')) {
+      this.db.exec('ALTER TABLE tasks ADD COLUMN provider TEXT')
+    }
+    if (!taskColumns.some((column) => column.name === 'model')) {
+      this.db.exec('ALTER TABLE tasks ADD COLUMN model TEXT')
     }
   }
 
@@ -199,8 +212,8 @@ export class TaskStore {
       this.db.prepare(`
         INSERT INTO tasks (
           id, status, workspace_id, session_id, client_request_id, request_fingerprint,
-          prompt, created_at, updated_at, last_event_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+          prompt, provider, model, created_at, updated_at, last_event_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
       `).run(
         input.id,
         input.status,
@@ -209,6 +222,8 @@ export class TaskStore {
         input.clientRequestId,
         input.requestFingerprint,
         input.prompt,
+        input.provider ?? null,
+        input.model ?? null,
         input.now,
         input.now,
       )
@@ -433,6 +448,8 @@ function mapTask(row: TaskRow): TaskRecord {
     clientRequestId: row.client_request_id,
     requestFingerprint: row.request_fingerprint,
     prompt: row.prompt,
+    provider: row.provider,
+    model: row.model,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     startedAt: row.started_at,

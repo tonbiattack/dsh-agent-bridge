@@ -115,6 +115,14 @@ paths:
                 client_request_id:
                   type: string
                   pattern: '^[A-Za-z0-9._:-]{1,128}$'
+                provider:
+                  type: string
+                  description: Per-task provider route override (for example commandcode).
+                  maxLength: 200
+                model:
+                  type: string
+                  description: Per-task model override.
+                  maxLength: 200
       responses:
         '202':
           $ref: '#/components/responses/TaskAccepted'
@@ -154,6 +162,14 @@ paths:
                 client_request_id:
                   type: string
                   pattern: '^[A-Za-z0-9._:-]{1,128}$'
+                provider:
+                  type: string
+                  description: Per-task provider route override (for example commandcode).
+                  maxLength: 200
+                model:
+                  type: string
+                  description: Per-task model override.
+                  maxLength: 200
       responses:
         '202':
           $ref: '#/components/responses/TaskAccepted'
@@ -360,6 +376,8 @@ components:
         workspace_id: { type: string }
         session_id: { type: string }
         client_request_id: { type: [string, 'null'] }
+        provider: { type: [string, 'null'] }
+        model: { type: [string, 'null'] }
         result_summary: { type: [string, 'null'] }
         error:
           oneOf:
@@ -410,6 +428,7 @@ components:
             model: { type: string }
             supports_cancel: { type: boolean }
             supports_resume: { type: boolean }
+            supports_model_override: { type: boolean }
         features:
           type: object
           properties:
@@ -419,6 +438,7 @@ components:
             cancel: { type: boolean }
             waiting_for_input: { type: boolean }
             session_discovery: { type: boolean }
+            provider_override: { type: boolean }
             approval_handling: { type: string }
         limits:
           type: object

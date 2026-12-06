@@ -39,6 +39,10 @@ export interface TaskRecord {
   clientRequestId: string | null
   requestFingerprint: string
   prompt: string
+  /** Provider override requested for this task, or null to use the bridge default. */
+  provider: string | null
+  /** Model override requested for this task, or null to use the bridge default. */
+  model: string | null
   createdAt: string
   updatedAt: string
   startedAt: string | null
@@ -166,6 +170,10 @@ export interface AdapterRunContext {
   sessionId: string
   workspace: Workspace
   prompt: string
+  /** Per-task route override; falls back to the configured provider. */
+  provider: string | null
+  /** Per-task model override; falls back to the configured model. */
+  model: string | null
   /** False when this task creates the DSH session, true when it continues one. */
   resumeSession: boolean
   signal: AbortSignal

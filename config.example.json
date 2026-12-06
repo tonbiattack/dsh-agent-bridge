@@ -30,8 +30,8 @@
   ],
   "adapter": {
     "kind": "real",
-    "provider": "deepseek-official",
-    "model": "deepseek-flash",
+    "provider": "opencode-go",
+    "model": "deepseek-v4.1-flash",
     "dsh": {
       "command": "dsh",
       "args": [],
