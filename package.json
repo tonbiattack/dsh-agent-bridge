@@ -1,0 +1,25 @@
+{
+  "name": "dsh-agent-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A Windows-resident REST bridge that lets a remote AI delegate work to DeepSeek Harness sessions.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node src/index.ts serve --config config.json",
+    "serve": "node src/index.ts serve",
+    "doctor": "node src/index.ts doctor",
+    "token": "node src/index.ts token",
+    "test": "node --test --test-concurrency=1 \"test/**/*.test.ts\"",
+    "test:real": "node --test --test-concurrency=1 \"test/real-e2e.test.ts\"",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,428 @@
+openapi: 3.1.0
+info:
+  title: DSH Agent Bridge API
+  version: 0.1.0
+  description: >
+    A Windows-resident REST bridge that lets a remote AI delegate natural-language
+    work to DeepSeek Harness sessions. The bridge cannot execute arbitrary shell
+    commands or read arbitrary paths; it only starts DSH sessions in allowlisted
+    workspaces.
+  license:
+    name: MIT
+servers:
+  - url: http://127.0.0.1:8787
+    description: Loopback (default bind)
+  - url: https://dsh-bridge.example-tailnet.ts.net
+    description: Tailscale Serve HTTPS endpoint (tailnet only)
+security:
+  - bearerAuth: []
+tags:
+  - name: system
+  - name: workspaces
+  - name: sessions
+  - name: tasks
+paths:
+  /healthz:
+    get:
+      tags: [system]
+      summary: Liveness probe
+      security: []
+      responses:
+        '200':
+          description: The bridge process is up.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, version, uptime_seconds]
+                properties:
+                  status: { type: string, const: ok }
+                  version: { type: string }
+                  uptime_seconds: { type: number }
+  /v1/capabilities:
+    get:
+      tags: [system]
+      summary: Describe supported features and limits
+      responses:
+        '200':
+          $ref: '#/components/responses/Capabilities'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/workspaces:
+    get:
+      tags: [workspaces]
+      summary: List workspaces the calling token may use
+      responses:
+        '200':
+          description: Allowed workspaces.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workspaces]
+                properties:
+                  workspaces:
+                    type: array
+                    items: { $ref: '#/components/schemas/Workspace' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/sessions:
+    get:
+      tags: [sessions]
+      summary: List known sessions for a workspace
+      parameters:
+        - name: workspace_id
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Sessions ordered by most recent activity.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessions]
+                properties:
+                  sessions:
+                    type: array
+                    items: { $ref: '#/components/schemas/Session' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/tasks:
+    post:
+      tags: [tasks]
+      summary: Create a task in a new DSH session
+      description: >
+        Creates a session and queues a prompt. Returns 202 immediately. Repeating
+        the request with the same `client_request_id` and identical body returns
+        the existing task with 200; a different body returns 409.
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workspace_id, prompt]
+              properties:
+                workspace_id: { type: string }
+                prompt:
+                  type: string
+                  maxLength: 20000
+                client_request_id:
+                  type: string
+                  pattern: '^[A-Za-z0-9._:-]{1,128}$'
+      responses:
+        '202':
+          $ref: '#/components/responses/TaskAccepted'
+        '200':
+          $ref: '#/components/responses/TaskAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /v1/sessions/{session_id}/tasks:
+    post:
+      tags: [tasks]
+      summary: Add an instruction to an existing session
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [prompt]
+              properties:
+                prompt:
+                  type: string
+                  maxLength: 20000
+                client_request_id:
+                  type: string
+                  pattern: '^[A-Za-z0-9._:-]{1,128}$'
+      responses:
+        '202':
+          $ref: '#/components/responses/TaskAccepted'
+        '200':
+          $ref: '#/components/responses/TaskAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /v1/tasks/{task_id}:
+    get:
+      tags: [tasks]
+      summary: Read task status and result
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+      responses:
+        '200':
+          description: Current task state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [task]
+                properties:
+                  task: { $ref: '#/components/schemas/Task' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/tasks/{task_id}/events:
+    get:
+      tags: [tasks]
+      summary: Read task events after a cursor
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+        - name: after
+          in: query
+          description: Return events with an id greater than this cursor.
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        '200':
+          description: A page of events.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events, has_more]
+                properties:
+                  events:
+                    type: array
+                    items: { $ref: '#/components/schemas/TaskEvent' }
+                  has_more: { type: boolean }
+                  next_after:
+                    type: integer
+                    description: Pass as `after` to continue.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/tasks/{task_id}/cancel:
+    post:
+      tags: [tasks]
+      summary: Request cancellation
+      description: >
+        Queued tasks become `cancelled` immediately. Running tasks become
+        `cancel_requested` and are cancelled when the adapter stops. Cancellation
+        of a running DSH turn is implemented by terminating the SDK process; the
+        session is resumed on a later instruction.
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+      responses:
+        '202':
+          description: Cancellation accepted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Task' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: High-entropy token with read, execute and/or cancel scopes.
+  parameters:
+    TaskId:
+      name: task_id
+      in: path
+      required: true
+      schema: { type: string }
+    SessionId:
+      name: session_id
+      in: path
+      required: true
+      schema: { type: string }
+  responses:
+    Unauthorized:
+      description: Missing or invalid bearer token.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Forbidden:
+      description: Token lacks the scope, or the workspace is not allowed.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    BadRequest:
+      description: Invalid request.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    NotFound:
+      description: Unknown task or session.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Conflict:
+      description: Idempotency conflict, busy session, or already-finished task.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    PayloadTooLarge:
+      description: Body exceeds `server.maxBodyBytes`.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    UnsupportedMediaType:
+      description: Body is not JSON.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    TooManyRequests:
+      description: Rate limit or queue capacity reached.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Capabilities:
+      description: Feature and limit description.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Capabilities' }
+    TaskAccepted:
+      description: Task accepted or replayed.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/TaskAccepted' }
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, retryable]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            retryable: { type: boolean }
+            details: {}
+          additionalProperties: true
+    Workspace:
+      type: object
+      required: [id, name, description, allowed]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        description: { type: string }
+        allowed: { type: boolean }
+      additionalProperties: true
+    Session:
+      type: object
+      required: [id, workspace_id, title, created_at, updated_at]
+      properties:
+        id: { type: string }
+        workspace_id: { type: string }
+        title: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        last_task_id: { type: [string, 'null'] }
+      additionalProperties: true
+    Task:
+      type: object
+      required: [id, status, workspace_id, session_id, created_at, updated_at]
+      properties:
+        id: { type: string }
+        status:
+          type: string
+          enum: [queued, running, waiting_for_input, cancel_requested, succeeded, failed, cancelled, interrupted]
+        workspace_id: { type: string }
+        session_id: { type: string }
+        client_request_id: { type: [string, 'null'] }
+        result_summary: { type: [string, 'null'] }
+        error:
+          oneOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/TaskError'
+        finish_reason: { type: [string, 'null'] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        started_at: { type: [string, 'null'] }
+        finished_at: { type: [string, 'null'] }
+        last_event_id: { type: integer }
+      additionalProperties: true
+    TaskError:
+      type: object
+      required: [code, message, retryable]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        retryable: { type: boolean }
+        details: {}
+    TaskAccepted:
+      type: object
+      required: [task_id, session_id, status, replayed, task]
+      properties:
+        task_id: { type: string }
+        session_id: { type: string }
+        status: { type: string }
+        replayed: { type: boolean }
+        task: { $ref: '#/components/schemas/Task' }
+    TaskEvent:
+      type: object
+      required: [id, type, at, data]
+      properties:
+        id: { type: integer }
+        type: { type: string }
+        at: { type: string, format: date-time }
+        data: {}
+    Capabilities:
+      type: object
+      required: [api_version, adapter, features, limits, security]
+      properties:
+        api_version: { type: string, const: v1 }
+        adapter:
+          type: object
+          properties:
+            kind: { type: string }
+            provider: { type: string }
+            model: { type: string }
+            supports_cancel: { type: boolean }
+            supports_resume: { type: boolean }
+        features:
+          type: object
+          properties:
+            new_session_tasks: { type: boolean }
+            existing_session_tasks: { type: boolean }
+            task_events: { type: boolean }
+            cancel: { type: boolean }
+            waiting_for_input: { type: boolean }
+            session_discovery: { type: boolean }
+            approval_handling: { type: string }
+        limits:
+          type: object
+          additionalProperties: true
+        security:
+          type: object
+          additionalProperties: true
