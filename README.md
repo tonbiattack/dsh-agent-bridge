@@ -182,12 +182,27 @@ POST /v1/tasks/{task_id}/cancel
 ### Tailscale Serve の例
 
 ```powershell
-tailscale serve --bg --https=443 http://127.0.0.1:8787
+# 専用ポート（8443）で公開する。既存の :443 を別サービスが使っていても衝突しない
+tailscale serve --bg --https=8443 http://127.0.0.1:8787
 tailscale serve status
 tailscale funnel status     # off であること
 ```
 
-tailnet ACL で、許可した端末・ユーザーだけがこのノードの 443 に到達できるようにします。
+公開 URL は `https://<ホスト名>.<tailnet>.ts.net:8443` になります。
+`--https=443` を使う場合は、そのノードの `/` が Bridge 専用であることを確認してください（既存の Serve 設定を上書きします）。
+
+tailnet ACL で、許可した端末・ユーザーだけがこのノードの 8443 に到達できるようにします。
+
+### Muse から接続する例
+
+```powershell
+$base = "https://<ホスト名>.<tailnet>.ts.net:8443"
+$token = "<生成したトークン>"
+Invoke-RestMethod "$base/healthz"
+Invoke-RestMethod "$base/v1/workspaces" -Headers @{ Authorization = "Bearer $token" }
+```
+
+Muse 側は、この base URL とトークンを環境変数などで保持し、`POST /v1/tasks` → `GET /v1/tasks/{id}` の順で呼び出します。
 
 ### トークンのローテーション
 
