@@ -23,23 +23,35 @@ npm start
 
 ## ログオン時の自動起動（タスクスケジューラ）
 
-PowerShell から、現在のユーザーでログオン時に起動するタスクを登録する例:
+`scripts/start-bridge.ps1` が起動役を兼ねる。すでに `/healthz` が応答する場合は
+二重起動せず終了し、そうでなければ `node src/index.ts serve` を起動してプロセスに
+張り付く。プロセスが異常終了するとスクリプトも非ゼロで終わるため、タスクスケジューラの
+「失敗時に再起動」が効く。ログは `data\bridge.out.log` / `data\bridge.err.log` に
+書き出し、起動時に直前のログを `.1` へ退避する。
+
+現在のユーザーでログオン時に起動し、失敗時は 1 分間隔で再試行する登録例:
 
 ```powershell
 $repo = "C:\apps\dsh-agent-bridge"
-$action = New-ScheduledTaskAction -Execute "node.exe" `
-  -Argument "src\index.ts serve --config config.json" `
+$action = New-ScheduledTaskAction -Execute "powershell.exe" `
+  -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f (Join-Path $repo "scripts\start-bridge.ps1")) `
   -WorkingDirectory $repo
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable `
-  -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
-  -ExecutionTimeLimit ([TimeSpan]::Zero)
-Register-ScheduledTask -TaskName "DSH Agent Bridge" -Action $action `
-  -Trigger $trigger -Settings $settings -Description "DSH Agent Bridge"
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+  -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew `
+  -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
+$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+Register-ScheduledTask -TaskName "DshAgentBridge" -Action $action `
+  -Trigger $trigger -Settings $settings -Principal $principal `
+  -Description "DSH Agent Bridge (Muse tailnet connector)" -Force
+
+Start-ScheduledTask -TaskName "DshAgentBridge"   # 手動で今すぐ起動
+Get-ScheduledTaskInfo -TaskName "DshAgentBridge" # LastTaskResult / 実行状態の確認
 ```
 
-環境変数（`DSH_BRIDGE_TOKEN` / `DEEPSEEK_API_KEY`）は**ユーザー環境変数**として設定してから
-登録するか、タスクの「操作」で `cmd /c set ... && node ...` のように渡す。
+資格情報は DSH の資格情報ストア（`dsh` にサインイン済みならその保存内容）を使うため、
+通常は環境変数の登録は不要。`DSH_BRIDGE_TOKEN` をトークン解決に使う構成にした場合だけ、
+**ユーザー環境変数**として設定してからログオンする（タスクはログオン時の環境を引き継ぐ）。
 
 ウィンドウを出したくない場合は、タスクスケジューラの「ユーザーがログオンしているかどうかに
 かかわらず実行する」を選ぶ（パスワード保存が必要）。もしくは NSSM / WinSW でサービス化する。
@@ -47,7 +59,7 @@ Register-ScheduledTask -TaskName "DSH Agent Bridge" -Action $action `
 ### 停止
 
 ```powershell
-Stop-ScheduledTask -TaskName "DSH Agent Bridge"
+Stop-ScheduledTask -TaskName "DshAgentBridge"
 # または実行中プロセスを確認して停止
 Get-Process node | Where-Object { $_.Path -like "*node*" } | Select-Object Id, Path
 ```
