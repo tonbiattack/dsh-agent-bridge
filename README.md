@@ -1,264 +1,323 @@
+<div align="center">
+
 # DSH Agent Bridge
 
-クラウド側の AI（Muse など）から、自宅 PC 上の DeepSeek Harness（DSH）へ
-**自然言語の作業を委任**するための、Windows 常駐 REST ブリッジです。
+**Let cloud AI delegate real work to DeepSeek Harness on your own machine.**
 
-- 外部 AI → HTTPS（Tailscale Serve、tailnet 内のみ）→ Bridge → DSH SDK（stdio JSON-RPC）
-- 返ってきた結果を外部 AI が読み、同じセッションへ追加指示を出せる
-- **シェル実行 API でも汎用ファイル操作 API でもない**。許可したワークスペースで
-  DSH セッションを開始・継続するだけ
+A Windows-resident REST bridge between an external AI (Muse, etc.) and
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) —
+natural-language tasks in, durable sessions and results out.
 
-仕様: [`docs/SPEC.md`](docs/SPEC.md) / SDK 調査: [`docs/RESEARCH.md`](docs/RESEARCH.md) /
-API: [`openapi/openapi.yaml`](openapi/openapi.yaml) / 運用手順: [`docs/OPERATIONS.md`](docs/OPERATIONS.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D24-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows&logoColor=white)](#requirements)
+[![Tests](https://img.shields.io/badge/Tests-passing-brightgreen)](#development)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#contributing)
 
-## 必要環境
+[Quick start](#quick-start) · [API](#api) · [Configuration](#configuration) · [Security](#security) · [Docs](#documentation)
 
-| 項目 | 要件 |
+</div>
+
+---
+
+## Why
+
+Cloud AI is good at planning and conversation, but it cannot touch your files.
+DSH is good at executing work locally, but it is not reachable from the cloud.
+
+DSH Agent Bridge connects the two with a **small, auditable HTTP surface**:
+
+```mermaid
+flowchart LR
+    A["Cloud AI<br/>(Muse)"] -->|"HTTPS + Bearer<br/>(tailnet only)"| B["DSH Agent Bridge<br/>127.0.0.1:8787"]
+    B -->|"stdio JSON-RPC"| C["DSH SDK runtime<br/>dsh --profile sdk"]
+    C --> D["Workspace<br/>(allowlisted)"]
+    C --> E["Model route<br/>opencode-go / commandcode"]
+```
+
+- The bridge never calls a model API itself — DSH does, through its configured provider routes.
+- It is **not** a shell API and **not** a generic file API. It only starts and continues
+  DSH sessions inside allowlisted workspaces.
+- Results are finalized from DSH's own terminal event (`turn/end`), never from silence.
+
+## Features
+
+- **Task API** — create a task in a new session, or continue an existing session.
+- **Trustworthy completion** — success requires `turn/end` with `completed` / `max-tokens`.
+- **Durable state** — SQLite-backed tasks, sessions, and cursored events.
+- **Idempotency** — retries with the same `client_request_id` never run twice.
+- **Cancel** — queued tasks stop immediately; running tasks stop their DSH runtime
+  and the persisted session can be resumed later.
+- **Provider routing** — use `opencode-go` by default, or override `provider` / `model`
+  per task (`commandcode`, etc.).
+- **Defense in depth** — loopback bind, Bearer scopes, workspace allowlist, `realpath`
+  normalization, secret redaction, and DSH approvals auto-rejected (no bypass).
+- **Zero runtime dependencies** — Node.js type stripping + `node:sqlite`; no build step.
+
+## Requirements
+
+| | |
 | --- | --- |
-| OS | Windows 10/11 |
-| Node.js | 24 以上（型ストリッピングと `node:sqlite` を使用。ビルド不要） |
-| DSH | `dsh` コマンドが解決でき、`sdk` プロファイルが使えること |
-| 認証情報 | DSH の資格情報ストア（`~/.dsh/.credentials.yaml`）に provider のキーがあること |
-| ネットワーク | Tailscale（Serve で HTTPS 公開。Funnel は使わない） |
+| OS | Windows 10 / 11 |
+| Node.js | **24+** (native TypeScript stripping and `node:sqlite`) |
+| DSH | `dsh` resolvable, with a working `sdk` profile |
+| Credentials | provider keys in DSH's credential store (`%USERPROFILE%\.dsh\.credentials.yaml`) |
+| Network | Tailscale (Serve for HTTPS; **Funnel stays off**) |
 
-このブリッジは DSH の **sdk プロファイル**を起動します。既定ルートは `opencode-go`
-（OpenCode Go サブスク）で、`commandcode` も使えます。sdk プロファイルへ provider
-プラグインを入れておいてください（初回のみ）:
+Install the provider routes into the `sdk` profile once:
 
 ```powershell
 dsh plugin --profile sdk add "@sagmans/dsh-provider-extra@0.8.1"          # opencode-go
 dsh plugin --profile sdk add "@mars-sea/dsh-commandcode-provider@0.18.0"  # commandcode
+dsh --profile sdk --dump-config   # expect llm-commandcode / dsh-provider-extra
 ```
 
-`llm-pi-ai` の設定だけではルートが登録されません。`dsh --profile sdk --dump-config`
-で `llm-commandcode` / `dsh-provider-extra` が見えることを確認してください。
+> `llm-pi-ai` configuration alone does **not** register a route; without the plugins
+> DSH answers `no adapter registered for provider "..."`.
 
-## クイックスタート
+## Quick start
 
 ```powershell
+git clone https://github.com/tonbiattack/dsh-agent-bridge.git
+cd dsh-agent-bridge
 npm install
+
 Copy-Item config.example.json config.json
-# config.json の workspaces[].path を実在するディレクトリへ変更する
+# edit workspaces[].path to an existing directory
 
-# トークンを作る（表示された値を環境変数へ）
-npm run token
-$env:DSH_BRIDGE_TOKEN = "<表示されたトークン>"
+npm run token                     # prints a token; keep it secret
+$env:DSH_BRIDGE_TOKEN = "<token>"
 
-npm run doctor          # 設定・ワークスペース・DSH 起動・既定 provider を確認
-npm start               # http://127.0.0.1:8787
+npm run doctor                    # config, workspaces, DSH launch, route
+npm start                         # http://127.0.0.1:8787
 ```
 
-`config.json` は `.gitignore` 済みです。トークンは**設定ファイルへ直接書かず**、
-`tokenEnv` で環境変数から渡してください。
-
-### 動作確認
+Verify:
 
 ```powershell
 curl.exe http://127.0.0.1:8787/healthz
-curl.exe -H "Authorization: Bearer $env:DSH_BRIDGE_TOKEN" http://127.0.0.1:8787/v1/capabilities
-curl.exe -H "Authorization: Bearer $env:DSH_BRIDGE_TOKEN" http://127.0.0.1:8787/v1/workspaces
+curl.exe -H "Authorization: Bearer $env:DSH_BRIDGE_TOKEN" `
+  http://127.0.0.1:8787/v1/capabilities
 ```
 
-## 外部 AI（Muse）からの使い方
+`config.json` is git-ignored. Prefer `tokenEnv` over inline tokens.
 
-### 1. ワークスペースを確認
+## Usage
 
-```http
-GET /v1/workspaces
-Authorization: Bearer <token>
+### From Muse (or any HTTP client)
+
+| Step | Request |
+| --- | --- |
+| 1. Discover | `GET /v1/workspaces` |
+| 2. Start | `POST /v1/tasks` |
+| 3. Poll | `GET /v1/tasks/{id}` (or `/events`) |
+| 4. Continue | `POST /v1/sessions/{id}/tasks` |
+| 5. Cancel | `POST /v1/tasks/{id}/cancel` |
+
+```bash
+curl -s https://<host>.<tailnet>.ts.net:8443/v1/tasks \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "workspace_id": "demo",
+    "prompt": "Summarize the open TODOs in this repository.",
+    "client_request_id": "muse-20261207-001"
+  }'
 ```
-
-### 2. 新しいセッションでタスクを作る
-
-```http
-POST /v1/tasks
-Content-Type: application/json
-Authorization: Bearer <token>
-
-{
-  "workspace_id": "demo",
-  "prompt": "README の誤字を修正して、変更点を要約して",
-  "client_request_id": "muse-20261207-001"
-}
-```
-
-`202 Accepted`:
 
 ```json
 {
   "task_id": "task_...",
   "session_id": "session-...",
   "status": "queued",
-  "replayed": false,
-  "task": { "...": "..." }
+  "replayed": false
 }
 ```
 
-`provider` / `model` を任意で付けると、そのタスクだけ別ルートにできます
-（例: `"provider": "commandcode", "model": "stealth/glyph-cluster:free"`）。
-省略すると `config.json` の `adapter.provider` / `adapter.model` を使います。
-同じ `client_request_id` で再送するときは `provider` / `model` も同じ値にしてください
-（違う値は `409 idempotency_conflict`）。
+`202 Accepted`. Poll until `status` is terminal:
 
-### 3. 状態と結果を読む
-
-```http
-GET /v1/tasks/{task_id}
+```json
+{
+  "status": "succeeded",
+  "finish_reason": "completed",
+  "result_summary": "Three TODOs remain: ...",
+  "error": null
+}
 ```
 
-`status` が `succeeded` / `failed` / `cancelled` / `interrupted` になったら終了。
-`succeeded` のとき `result_summary` に最終応答が入る。`error` は
-`{code, message, retryable}`。
+Continue the same session (one task at a time — otherwise `409 session_busy`):
 
-### 4. 同じセッションへ追加指示
-
-```http
-POST /v1/sessions/{session_id}/tasks
-Content-Type: application/json
-
-{ "prompt": "次にテストを追加して" }
+```bash
+curl -s https://<host>.<tailnet>.ts.net:8443/v1/sessions/$SESSION_ID/tasks \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"prompt": "Now add tests for the first one."}'
 ```
 
-セッションには同時に 1 タスクだけ実行できます。実行中に送ると `409 session_busy`
-（`details.active_task_id` 付き）です。
+Per-task model override:
 
-### 5. 途中経過を追う（任意）
-
-```http
-GET /v1/tasks/{task_id}/events?after=0&limit=50
+```json
+{
+  "workspace_id": "demo",
+  "prompt": "Refactor the parser.",
+  "provider": "commandcode",
+  "model": "stealth/glyph-cluster:free"
+}
 ```
 
-`after` に前回の `next_after` を渡してポーリングします。イベント ID はタスク内で単調増加します。
+Omitted fields fall back to `adapter.provider` / `adapter.model`.
+Keep them identical when replaying the same `client_request_id`, otherwise the bridge
+returns `409 idempotency_conflict`.
 
-### 6. 中止する
+### Task states
 
-```http
-POST /v1/tasks/{task_id}/cancel
+```text
+queued ──▶ running ──▶ succeeded
+   │           ├─────▶ failed
+   │           ├─────▶ cancelled      (cancel_requested while running)
+   │           └─────▶ interrupted    (bridge restart)
+   └──────────────▶ cancelled         (cancelled while queued)
 ```
 
-- 待機中: 即座に `cancelled`
-- 実行中: `cancel_requested` → アダプタ停止後 `cancelled`
+`waiting_for_input` is reserved; v0.1 rejects DSH approval requests instead.
 
-**DSH SDK にターン単位のキャンセル API はありません。** 実行中のターンは SDK プロセスを
-終了して止め、セッションは永続化されているため次の指示で再開します
-（`docs/RESEARCH.md` 参照）。
+## API
 
-## API 一覧
-
-| メソッド | パス | スコープ | 説明 |
+| Method | Path | Scope | Description |
 | --- | --- | --- | --- |
-| GET | `/healthz` | 不要 | 死活確認 |
-| GET | `/v1/capabilities` | read | 機能・制限の説明 |
-| GET | `/v1/workspaces` | read | 許可ワークスペース |
-| GET | `/v1/sessions?workspace_id=` | read | セッション一覧 |
-| POST | `/v1/tasks` | execute | 新規セッションでタスク作成 |
-| POST | `/v1/sessions/{id}/tasks` | execute | 既存セッションへ追加指示 |
-| GET | `/v1/tasks/{id}` | read | 状態・結果 |
-| GET | `/v1/tasks/{id}/events` | read | イベント（カーソル） |
-| POST | `/v1/tasks/{id}/cancel` | cancel | 中止要求 |
+| `GET` | `/healthz` | — | liveness (public) |
+| `GET` | `/v1/capabilities` | read | features, limits, security model |
+| `GET` | `/v1/workspaces` | read | allowed workspaces |
+| `GET` | `/v1/sessions?workspace_id=` | read | sessions (bridge + discovered) |
+| `POST` | `/v1/tasks` | execute | new session + task |
+| `POST` | `/v1/sessions/{id}/tasks` | execute | follow-up instruction |
+| `GET` | `/v1/tasks/{id}` | read | status, result, error |
+| `GET` | `/v1/tasks/{id}/events?after=&limit=` | read | cursor-based events |
+| `POST` | `/v1/tasks/{id}/cancel` | cancel | cancel request |
 
-エラーは `{"error":{"code","message","retryable","details?","request_id"}}`。
-主なコード: `unauthorized` / `forbidden` / `workspace_denied` / `not_found` /
-`session_busy` / `idempotency_conflict` / `queue_full` / `rate_limited` /
-`turn_timeout` / `dsh_exited`。
+Errors use one envelope:
 
-### 冪等性
+```json
+{ "error": { "code": "session_busy", "message": "...", "retryable": true, "details": {} } }
+```
 
-`client_request_id`（`[A-Za-z0-9._:-]{1,128}`）を付けると、再送しても二重実行しません。
+Common codes: `unauthorized`, `forbidden`, `workspace_denied`, `not_found`,
+`session_busy`, `idempotency_conflict`, `queue_full`, `rate_limited`,
+`turn_timeout`, `dsh_exited`.
 
-- 同じ ID + 同じ内容 → 既存タスクを `200` で返す（`replayed: true`）
-- 同じ ID + 違う内容 → `409 idempotency_conflict`
+Full contract: [`openapi/openapi.yaml`](openapi/openapi.yaml).
 
-## セキュリティ
+## Configuration
 
-- 既定で `127.0.0.1` にのみ bind。外部公開は Tailscale Serve 経由の HTTPS に限定する。
-- **Funnel を有効にしない**（tailnet 外へ公開される）。
-- トークンは 32 バイト以上の高エントロピー。`read` / `execute` / `cancel` を分離できる。
-- ワークスペースは allowlist のみ。パスは `realpath` で正規化し、シンボリックリンク／
-  ジャンクション経由の脱出を防ぐ。
-- DSH のサンドボックス・承認設定をバイパスしない。承認要求は自動で拒否する。
-- ログと API 応答から Bearer / API キー様の文字列を伏せる。
+See [`config.example.json`](config.example.json).
 
-### Tailscale Serve の例
+| Key | Description |
+| --- | --- |
+| `server.host` / `server.port` | bind address (default `127.0.0.1:8787`) |
+| `server.maxBodyBytes` | request body limit (default 256 KiB) |
+| `auth.tokens[]` | one of `tokenEnv` / `tokenSha256` / `token`, plus `scopes` |
+| `auth.requestsPerMinute` | per-token request rate |
+| `workspaces[]` | `id`, `path`, `allowed` — `id` is the API value |
+| `adapter.kind` | `real` (DSH SDK) or `mock` (tests) |
+| `adapter.provider` / `model` | default DSH route (`opencode-go` / `deepseek-v4.1-flash`) |
+| `adapter.dsh.command` | override if `dsh` is not resolvable |
+| `adapter.dsh.patch` | extra DSH profile patch (e.g. enabling the credential store) |
+| `limits.*` | concurrency, queue size, prompt length, event retention |
+| `store.path` | SQLite file (default `./data/bridge.sqlite`) |
+
+## Security
+
+This bridge grants an external service the ability to run work on your machine.
+Treat it accordingly.
+
+- Bind to loopback. Expose it **only** through Tailscale Serve (`Funnel` off).
+- High-entropy Bearer tokens; split `read` / `execute` / `cancel` scopes.
+- Workspace allowlist only; paths are `realpath`-normalized to block junction/symlink escapes.
+- DSH sandbox and approval policy are **never bypassed**. Approval requests are
+  auto-rejected, and the bridge never turns an approval into a success.
+- Bearer tokens and API-key-like strings are redacted from logs and API responses.
+- Tasks left running across a bridge restart become `interrupted` and are **not**
+  re-sent automatically.
+
+### Expose it to your tailnet
 
 ```powershell
-# 専用ポート（8443）で公開する。既存の :443 を別サービスが使っていても衝突しない
+# dedicated port, so an existing :443 proxy keeps working
 tailscale serve --bg --https=8443 http://127.0.0.1:8787
 tailscale serve status
-tailscale funnel status     # off であること
+tailscale funnel status     # must be off
 ```
 
-公開 URL は `https://<ホスト名>.<tailnet>.ts.net:8443` になります。
-`--https=443` を使う場合は、そのノードの `/` が Bridge 専用であることを確認してください（既存の Serve 設定を上書きします）。
+The bridge is then reachable at `https://<host>.<tailnet>.ts.net:8443`,
+restricted by your tailnet ACLs.
 
-tailnet ACL で、許可した端末・ユーザーだけがこのノードの 8443 に到達できるようにします。
-
-### Muse から接続する例
+## Development
 
 ```powershell
-$base = "https://<ホスト名>.<tailnet>.ts.net:8443"
-$token = "<生成したトークン>"
-Invoke-RestMethod "$base/healthz"
-Invoke-RestMethod "$base/v1/workspaces" -Headers @{ Authorization = "Bearer $token" }
+npm run check      # tsc --noEmit + unit/API tests (mock adapter)
+npm run test:real  # real DSH E2E (set DSH_BRIDGE_REAL_E2E=1)
 ```
-
-Muse 側は、この base URL とトークンを環境変数などで保持し、`POST /v1/tasks` → `GET /v1/tasks/{id}` の順で呼び出します。
-
-### トークンのローテーション
-
-1. 新しいトークンを `npm run token` で作成
-2. `config.json` の `auth.tokens` を新しい `tokenEnv` に差し替え（または環境変数を更新）
-3. ブリッジを再起動
-4. 外部 AI 側の設定を更新
-
-## 設定
-
-`config.example.json` を参照。主なキー:
-
-| キー | 説明 |
-| --- | --- |
-| `server.host` / `port` | 待受（既定 `127.0.0.1:8787`） |
-| `server.maxBodyBytes` | リクエスト上限（既定 256 KiB） |
-| `auth.tokens[]` | `tokenEnv` / `tokenSha256` / `token` のいずれか + `scopes` |
-| `workspaces[]` | `id`、`path`、`allowed`。`id` は API で使う |
-| `adapter.kind` | `real`（DSH SDK）または `mock`（テスト用） |
-| `adapter.provider` / `model` | DSH の既定モデル（既定 `opencode-go` / `deepseek-v4.1-flash`） |
-| `adapter.dsh.command` | `dsh` の解決に失敗する場合に `node ...\lib\bin.js` を指定 |
-| `adapter.dsh.patch` | DSH プロファイルへ当てるパッチ（資格情報有効化など） |
-| `limits.*` | 同時実行数・キュー長・プロンプト長・イベント保持数 |
-| `store.path` | SQLite ファイル（既定 `./data/bridge.sqlite`） |
-
-## テスト
-
-```powershell
-npm run check     # 型チェック + モックアダプタの単体・API テスト
-```
-
-実際の DSH に対する E2E（任意。既定は `opencode-go`）:
 
 ```powershell
 $env:DSH_BRIDGE_REAL_E2E = "1"
-npm run test:real
-
-# ルートを変える場合
-$env:DSH_BRIDGE_REAL_PROVIDER = "commandcode"
-$env:DSH_BRIDGE_REAL_MODEL = "stealth/glyph-cluster:free"
+$env:DSH_BRIDGE_REAL_PROVIDER = "commandcode"                 # optional
+$env:DSH_BRIDGE_REAL_MODEL = "stealth/glyph-cluster:free"     # optional
 npm run test:real
 ```
 
-E2E は「起動 → initialize → プロンプト → `turn/end` まで」を検証し、
-モデルの最終応答が返ることを確認します。provider プラグインや資格情報が無い場合は
-`MISSING_CREDENTIAL` などの**失敗として返る**ことを確認してください（成功扱いにしない）。
+The real E2E checks `initialize → prompt → turn/end` and asserts a completed turn.
+Missing plugins or credentials must surface as a **failure**, never as success.
 
-## 制限と既知の事項
+Project layout:
 
-- 実行中のターンのキャンセルは SDK プロセス終了で行う（プロトコルに専用 API が無い）。
-- 承認要求は自動で拒否する。対話的な承認が必要な作業は現状実行できない。
-- ブリッジ再起動時、実行中だったタスクは `interrupted` になる。**自動再送はしない**
-  （二重実行を避けるため）。外部 AI が状況を見て再指示する。
-- トークンストリーミングはしない。進捗はイベント API で取得する。
-- マルチユーザー・課金リレー・MCP・複数 PC は対象外（Issue #7 で判断）。
+```text
+src/
+  adapters/     mock + DSH SDK (stdio JSON-RPC) adapters
+  app.ts        HTTP routing
+  task-manager.ts  queue, transitions, recovery
+  store.ts      SQLite persistence
+  config.ts     config loading and validation
+openapi/        OpenAPI 3.1 contract
+docs/           SPEC, RESEARCH, OPERATIONS, DECISIONS
+test/           node:test unit, API, and real E2E suites
+```
 
-## ライセンス
+## Known limitations
 
-MIT。詳細は [`LICENSE`](LICENSE)。
+- Running turns are cancelled by terminating the DSH SDK process (the SDK has no
+  per-turn cancel); sessions are resumed on the next instruction.
+- Approval-requiring actions cannot run, because approvals are auto-rejected.
+- Tasks active during a bridge restart become `interrupted`; no automatic retry.
+- No token streaming — poll the events endpoint.
+- Multi-user, billing relays, MCP, and multi-PC are out of scope (see
+  [`docs/DECISIONS.md`](docs/DECISIONS.md)).
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [`docs/SPEC.md`](docs/SPEC.md) | product and API requirements |
+| [`docs/RESEARCH.md`](docs/RESEARCH.md) | DSH SDK protocol evidence and route notes |
+| [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | autostart, backup, recovery, uninstall |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | design decisions and trade-offs |
+| [`openapi/openapi.yaml`](openapi/openapi.yaml) | API contract |
+
+## Contributing
+
+1. Open an issue describing the change.
+2. Create a branch, keep changes focused.
+3. Run `npm run check` (and `npm run test:real` when touching the adapter).
+4. Open a pull request.
+
+Please do not include tokens, workspace contents, or personal paths in issues or logs.
+
+## License
+
+[MIT](LICENSE) © 2026 tonbiattack
+
+---
+
+<div align="center">
+
+Built for a home lab where the cloud plans and the PC does the work.
+
+</div>
