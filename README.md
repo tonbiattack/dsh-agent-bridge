@@ -14,6 +14,8 @@ natural-language tasks in, durable sessions and results out.
 [![Tests](https://img.shields.io/badge/Tests-passing-brightgreen)](#development)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#contributing)
 
+**English** · [日本語](README.ja.md)
+
 [Quick start](#quick-start) · [API](#api) · [Configuration](#configuration) · [Security](#security) · [Docs](#documentation)
 
 </div>
