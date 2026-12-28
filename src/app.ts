@@ -43,6 +43,12 @@ export class BridgeApp {
         version: this.adapter.version,
         provider: this.config.adapter.provider,
         model: this.config.adapter.model,
+        routes: Object.fromEntries(
+          Object.entries(this.config.adapter.routes).map(([provider, route]) => [provider, {
+            default_model: route.defaultModel ?? null,
+            aliases: route.aliases ?? {},
+          }]),
+        ),
         supports_cancel: this.adapter.supportsCancel,
         supports_resume: this.adapter.supportsResume,
         supports_model_override: true,
@@ -51,6 +57,8 @@ export class BridgeApp {
         workspaces: true,
         sessions: true,
         session_follow_up: true,
+        session_reuse: true,
+        project_cwd: true,
         session_discovery: false,
         task_events: true,
         idempotency: true,
@@ -75,6 +83,8 @@ export class BridgeApp {
       notes: [
         'A task succeeds only after a trustworthy DSH turn/end event with kind "completed" or "max-tokens".',
         'Cancelling a running task stops its DSH runtime process; the persisted session can be resumed later.',
+        'Tasks in the same workspace and cwd reuse the most recent bridge session; use POST /v1/sessions/{id}/tasks to continue a specific session.',
+        'cwd is a relative directory inside the workspace root; absolute paths and escapes are rejected.',
         'waiting_for_input is not produced in v0.1 because DSH approval requests are rejected.',
       ],
     }
@@ -178,10 +188,11 @@ export class BridgeApp {
       const body = await readJsonBody(request, this.config.server.maxBodyBytes)
       const workspaceId = requireString(body.workspace_id, 'workspace_id')
       const prompt = requireString(body.prompt, 'prompt')
+      const cwd = optionalString(body.cwd, 'cwd')
       const clientRequestId = optionalString(body.client_request_id, 'client_request_id')
       const provider = optionalString(body.provider, 'provider')
       const model = optionalString(body.model, 'model')
-      const result = this.manager.submitNew({ workspaceId, prompt, clientRequestId, provider, model })
+      const result = this.manager.submitNew({ workspaceId, cwd, prompt, clientRequestId, provider, model })
       this.sendTaskAccepted(response, result, requestId)
       return
     }
@@ -230,10 +241,11 @@ export class BridgeApp {
       requireScope(auth, 'execute')
       const body = await readJsonBody(request, this.config.server.maxBodyBytes)
       const prompt = requireString(body.prompt, 'prompt')
+      const cwd = optionalString(body.cwd, 'cwd')
       const clientRequestId = optionalString(body.client_request_id, 'client_request_id')
       const provider = optionalString(body.provider, 'provider')
       const model = optionalString(body.model, 'model')
-      const result = this.manager.submitFollowUp(rest[0] as string, { prompt, clientRequestId, provider, model })
+      const result = this.manager.submitFollowUp(rest[0] as string, { prompt, cwd, clientRequestId, provider, model })
       this.sendTaskAccepted(response, result, requestId)
       return
     }
@@ -275,6 +287,7 @@ function sessionView(session: SessionRecord): Record<string, unknown> {
   return {
     id: session.id,
     workspace_id: session.workspaceId,
+    cwd: session.cwd,
     title: session.title,
     source: session.source,
     created_at: session.createdAt,

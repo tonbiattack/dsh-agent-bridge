@@ -156,6 +156,7 @@ function toTaskRecord(view: Record<string, unknown>): TaskRecord {
     status: view.status as TaskStatus,
     workspaceId: view.workspace_id as string,
     sessionId: view.session_id as string,
+    cwd: (view.cwd as string | null | undefined) ?? null,
     clientRequestId: (view.client_request_id as string | null | undefined) ?? null,
     requestFingerprint: '',
     prompt: '',

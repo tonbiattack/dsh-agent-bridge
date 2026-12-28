@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import {
   api,
@@ -283,11 +286,100 @@ test('request validation rejects malformed and oversized bodies', async () => {
   })
 })
 
-test('a full queue returns 429 and remains usable after draining', async () => {
+test('the same workspace and cwd reuse one session, and each project cwd gets its own', async () => {
+  const { mkdirSync, symlinkSync, writeFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
   await withServer(async (context) => {
-    const first = await api(context, 'POST', '/v1/tasks', { body: { workspace_id: 'demo', prompt: '[SLOW] one' } })
-    const second = await api(context, 'POST', '/v1/tasks', { body: { workspace_id: 'demo', prompt: '[SLOW] two' } })
-    const third = await api(context, 'POST', '/v1/tasks', { body: { workspace_id: 'demo', prompt: 'three' } })
+    const projectA = join(context.workspace, 'project-a')
+    const projectB = join(context.workspace, 'project-b')
+    mkdirSync(projectA)
+    mkdirSync(projectB)
+    writeFileSync(join(projectA, 'AGENTS.md'), '# project a\n')
+    writeFileSync(join(context.workspace, 'AGENTS.md'), '# root\n')
+
+    const first = await api(context, 'POST', '/v1/tasks', {
+      body: { workspace_id: 'demo', cwd: 'project-a', prompt: 'first task' },
+    })
+    assert.equal(first.status, 202)
+    const firstTaskId = taskIdOf(first)
+    const sessionA = first.body.session_id as string
+    assert.equal((first.body.task as { cwd: string }).cwd, projectA)
+    const firstDone = await waitForStatus(context, firstTaskId, 'succeeded')
+    assert.equal(firstDone.cwd, projectA)
+
+    const second = await api(context, 'POST', '/v1/tasks', {
+      body: { workspace_id: 'demo', cwd: 'project-a', prompt: 'second task' },
+    })
+    assert.equal(second.status, 202)
+    assert.equal(second.body.session_id, sessionA)
+    const secondTaskId = taskIdOf(second)
+    const secondDone = await waitForStatus(context, secondTaskId, 'succeeded')
+    assert.equal(secondDone.cwd, projectA)
+
+    const secondEvents = await api(context, 'GET', `/v1/tasks/${secondTaskId}/events`)
+    const progress = (secondEvents.body.events as Array<{ type: string; data: { kind?: string; data?: { cwd?: string; resume?: boolean } } }>)
+      .find((event) => event.type === 'task.progress' && event.data.kind === 'turn.started')
+    assert.equal(progress?.data.data?.cwd, projectA)
+    assert.equal(progress?.data.data?.resume, true, 'the second task must resume the existing DSH session')
+
+    const other = await api(context, 'POST', '/v1/tasks', {
+      body: { workspace_id: 'demo', cwd: 'project-b', prompt: 'other project' },
+    })
+    assert.equal(other.status, 202)
+    assert.notEqual(other.body.session_id, sessionA)
+
+    const sessions = await api(context, 'GET', '/v1/sessions?workspace_id=demo')
+    const listed = sessions.body.sessions as Array<{ id: string; cwd: string | null }>
+    assert.equal(listed.find((session) => session.id === sessionA)?.cwd, projectA)
+
+    // Escapes: traversal, absolute paths, drive-relative paths, NUL, missing dirs, files.
+    const escapes = [
+      { cwd: '..' },
+      { cwd: 'project-a/../../outside' },
+      { cwd: process.cwd() },
+      { cwd: 'C:/Windows' },
+      { cwd: '/etc' },
+      { cwd: 'c:relative' },
+      { cwd: '\\\\server\\share' },
+      { cwd: 'project-a\u0000' },
+      { cwd: 'does-not-exist' },
+      { cwd: 'project-a/AGENTS.md' },
+    ]
+    for (const body of escapes) {
+      const response = await api(context, 'POST', '/v1/tasks', {
+        body: { workspace_id: 'demo', prompt: 'escape?', ...body },
+      })
+      assert.ok(response.status === 400 || response.status === 403,
+        `expected rejection for ${JSON.stringify(body.cwd)}, got ${response.status}`)
+    }
+
+    const link = join(context.workspace, 'outside-link')
+    let linked = false
+    try {
+      const outside = mkdtempSync(join(tmpdir(), 'dsh-bridge-outside-'))
+      symlinkSync(outside, link, 'junction')
+      linked = true
+      const viaLink = await api(context, 'POST', '/v1/tasks', {
+        body: { workspace_id: 'demo', cwd: 'outside-link', prompt: 'escape?' },
+      })
+      assert.equal(viaLink.status, 403)
+    } catch {
+      // Junctions may be unavailable in restricted environments; traversal is still covered.
+    } finally {
+      if (linked) rmSync(link, { recursive: true, force: true })
+    }
+  })
+})
+
+test('a full queue returns 429 and remains usable after draining', async () => {
+  const { mkdirSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  await withServer(async (context) => {
+    // Distinct cwds keep each task in its own session, so all three can queue.
+    for (const name of ['one', 'two', 'three', 'four']) mkdirSync(join(context.workspace, name))
+    const first = await api(context, 'POST', '/v1/tasks', { body: { workspace_id: 'demo', cwd: 'one', prompt: '[SLOW] one' } })
+    const second = await api(context, 'POST', '/v1/tasks', { body: { workspace_id: 'demo', cwd: 'two', prompt: '[SLOW] two' } })
+    const third = await api(context, 'POST', '/v1/tasks', { body: { workspace_id: 'demo', cwd: 'three', prompt: 'three' } })
     assert.equal(first.status, 202)
     assert.equal(second.status, 202)
     assert.equal(third.status, 429)
@@ -302,7 +394,7 @@ test('a full queue returns 429 and remains usable after draining', async () => {
     assert.equal(context.store.getSession(queuedSessionId)?.dshSessionStarted, false)
 
     await api(context, 'POST', `/v1/tasks/${taskIdOf(first)}/cancel`)
-    const done = await api(context, 'POST', '/v1/tasks', { body: { workspace_id: 'demo', prompt: 'four' } })
+    const done = await api(context, 'POST', '/v1/tasks', { body: { workspace_id: 'demo', cwd: 'four', prompt: 'four' } })
     assert.equal(done.status, 202)
   }, {
     limits: { maxConcurrentTasks: 1, maxQueueSize: 1 },

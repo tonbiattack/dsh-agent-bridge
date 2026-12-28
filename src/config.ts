@@ -13,11 +13,38 @@ import type {
   AdapterConfig,
   BridgeConfig,
   Logger,
+  ProviderRouteConfig,
   Scope,
   ServerConfig,
   TokenConfig,
   Workspace,
 } from './types.ts'
+import { BridgeError } from './errors.ts'
+
+export const DEFAULT_PROVIDER = 'commandcode'
+export const DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash'
+
+const ROUTE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@/-]*$/
+const ROUTE_NAME_MAX = 200
+
+/**
+ * Built-in provider routes. A provider name here only supplies a default model
+ * and aliases; the DSH profile must still register that provider's plugin.
+ * Retiring a route is a config-only change (adapter.provider / adapter.model).
+ */
+const BUILTIN_ROUTES: Readonly<Record<string, ProviderRouteConfig>> = {
+  commandcode: {
+    defaultModel: DEFAULT_MODEL,
+    aliases: {
+      'deepseek-v4.1-flash': 'deepseek/deepseek-v4.1-flash',
+      'deepseek-v4.1-flash-fast': 'deepseek/deepseek-v4.1-flash-fast',
+      'deepseek-v4.1-flash-ultrafast': 'deepseek/deepseek-v4.1-flash-ultrafast',
+      'deepseek-v4-pro': 'deepseek/deepseek-v4-pro',
+      'deepseek-v4-flash': 'deepseek/deepseek-v4-flash',
+      'deepseek-v4-flash-fast': 'deepseek/deepseek-v4-flash-fast',
+    },
+  },
+}
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -165,6 +192,74 @@ function resolveServer(raw: Record<string, unknown> | undefined): ServerConfig {
   }
 }
 
+function requireRouteName(value: unknown, path: string): string {
+  const name = asString(value, path).trim()
+  if (name.length === 0) fail(path, 'must not be empty')
+  if (name.length > ROUTE_NAME_MAX) fail(path, `must be ${ROUTE_NAME_MAX} characters or fewer`)
+  if (!ROUTE_NAME_PATTERN.test(name)) fail(path, 'contains unsupported characters')
+  return name
+}
+
+function resolveRoutes(raw: unknown): Record<string, ProviderRouteConfig> {
+  const routes: Record<string, ProviderRouteConfig> = {}
+  for (const [provider, route] of Object.entries(BUILTIN_ROUTES)) {
+    routes[provider] = {
+      defaultModel: route.defaultModel,
+      aliases: route.aliases === undefined ? undefined : { ...route.aliases },
+    }
+  }
+  if (raw === undefined || raw === null) return routes
+  const record = requireRecord(raw, 'adapter.routes')
+  for (const [provider, value] of Object.entries(record)) {
+    const path = `adapter.routes.${provider}`
+    requireRouteName(provider, path)
+    const entry = requireRecord(value, path)
+    const existing = routes[provider]
+    const defaultModelRaw = asOptionalString(entry.defaultModel, `${path}.defaultModel`)?.trim()
+    const defaultModel = defaultModelRaw === undefined || defaultModelRaw === ''
+      ? existing?.defaultModel
+      : requireRouteName(defaultModelRaw, `${path}.defaultModel`)
+    const aliases: Record<string, string> = { ...(existing?.aliases ?? {}) }
+    if (entry.aliases !== undefined && entry.aliases !== null) {
+      const aliasRecord = requireRecord(entry.aliases, `${path}.aliases`)
+      for (const [alias, target] of Object.entries(aliasRecord)) {
+        aliases[requireRouteName(alias, `${path}.aliases key`)] = requireRouteName(target, `${path}.aliases.${alias}`)
+      }
+    }
+    routes[provider] = { defaultModel, aliases }
+  }
+  return routes
+}
+
+/**
+ * Resolve the effective route for a task. An omitted provider uses the configured
+ * default; an omitted model uses the route's default model (or the configured model
+ * for the default provider). Explicit model names are mapped through the route's
+ * aliases so legacy short names (for example `deepseek-v4.1-flash` on commandcode)
+ * become the provider's canonical model id instead of failing with a 400.
+ */
+export function resolveAdapterRoute(
+  adapter: AdapterConfig,
+  providerOverride: string | null,
+  modelOverride: string | null,
+): { provider: string; model: string } {
+  const provider = providerOverride ?? adapter.provider
+  const route = adapter.routes[provider]
+  let model: string
+  if (modelOverride === null) {
+    if (route?.defaultModel !== undefined) {
+      model = route.defaultModel
+    } else if (provider === adapter.provider) {
+      model = adapter.model
+    } else {
+      throw new BridgeError('invalid_request', `model is required for provider "${provider}"`)
+    }
+  } else {
+    model = route?.aliases?.[modelOverride] ?? modelOverride
+  }
+  return { provider, model }
+}
+
 function resolveAdapter(raw: Record<string, unknown> | undefined, baseDir: string): AdapterConfig {
   const record = raw ?? {}
   const kind = asOptionalString(record.kind, 'adapter.kind')?.trim() || 'real'
@@ -175,9 +270,23 @@ function resolveAdapter(raw: Record<string, unknown> | undefined, baseDir: strin
   const patch = asOptionalString(dshRecord.patch, 'adapter.dsh.patch')
   const args = optionalArray(dshRecord.args, 'adapter.dsh.args').map((value, index) => asString(value, `adapter.dsh.args[${index}]`))
 
-  const provider = asOptionalString(record.provider, 'adapter.provider')?.trim() || 'opencode-go'
-  const model = asOptionalString(record.model, 'adapter.model')?.trim() || 'deepseek-v4.1-flash'
+  const provider = asOptionalString(record.provider, 'adapter.provider')?.trim() || DEFAULT_PROVIDER
   if (kind === 'real' && provider.length === 0) fail('adapter.provider', 'must not be empty for the real adapter')
+  if (provider.length > ROUTE_NAME_MAX || !ROUTE_NAME_PATTERN.test(provider)) {
+    fail('adapter.provider', 'contains unsupported characters')
+  }
+  const routes = resolveRoutes(record.routes)
+  const configuredModel = asOptionalString(record.model, 'adapter.model')?.trim()
+  let model: string
+  if (configuredModel === undefined || configuredModel === '') {
+    const routeDefault = routes[provider]?.defaultModel
+    if (routeDefault === undefined) {
+      fail('adapter.model', `model is required when adapter.provider is "${provider}"`)
+    }
+    model = routeDefault
+  } else {
+    model = routes[provider]?.aliases?.[configuredModel] ?? configuredModel
+  }
 
   if (patch !== undefined) {
     const resolvedPatch = resolveLocalPath(baseDir, patch)
@@ -188,6 +297,7 @@ function resolveAdapter(raw: Record<string, unknown> | undefined, baseDir: strin
     kind,
     provider,
     model,
+    routes,
     reasoningEffort: asOptionalString(record.reasoningEffort, 'adapter.reasoningEffort'),
     maxTokens: record.maxTokens === undefined ? undefined : asPositiveInt(record.maxTokens, 'adapter.maxTokens', 1),
     dsh: {
@@ -306,6 +416,7 @@ export function describeConfig(config: BridgeConfig): string {
     `config:  ${config.configPath === '' ? '(defaults)' : config.configPath}`,
     `listen:  http://${config.server.host}:${config.server.port}`,
     `adapter: ${config.adapter.kind} (${config.adapter.provider}/${config.adapter.model})`,
+    `routes:  ${Object.keys(config.adapter.routes).join(', ') || '(none)'}`,
     `store:   ${config.store.path}`,
     `tokens:  ${tokens}`,
   ].join('\n')

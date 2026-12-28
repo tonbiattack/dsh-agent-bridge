@@ -109,6 +109,13 @@ paths:
               required: [workspace_id, prompt]
               properties:
                 workspace_id: { type: string }
+                cwd:
+                  type: string
+                  description: >
+                    Optional relative directory inside the workspace root. Tasks for the
+                    same workspace and cwd reuse the most recent bridge session.
+                    Absolute paths, `..` escapes and links pointing outside are rejected.
+                  maxLength: 4096
                 prompt:
                   type: string
                   maxLength: 20000
@@ -156,6 +163,10 @@ paths:
               type: object
               required: [prompt]
               properties:
+                cwd:
+                  type: string
+                  description: Optional relative directory inside the workspace root.
+                  maxLength: 4096
                 prompt:
                   type: string
                   maxLength: 20000
@@ -360,6 +371,7 @@ components:
       properties:
         id: { type: string }
         workspace_id: { type: string }
+        cwd: { type: [string, 'null'] }
         title: { type: string }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
@@ -375,6 +387,7 @@ components:
           enum: [queued, running, waiting_for_input, cancel_requested, succeeded, failed, cancelled, interrupted]
         workspace_id: { type: string }
         session_id: { type: string }
+        cwd: { type: [string, 'null'] }
         client_request_id: { type: [string, 'null'] }
         provider: { type: [string, 'null'] }
         model: { type: [string, 'null'] }
@@ -426,6 +439,13 @@ components:
             kind: { type: string }
             provider: { type: string }
             model: { type: string }
+            routes:
+              type: object
+              additionalProperties:
+                type: object
+                properties:
+                  default_model: { type: [string, 'null'] }
+                  aliases: { type: object, additionalProperties: { type: string } }
             supports_cancel: { type: boolean }
             supports_resume: { type: boolean }
             supports_model_override: { type: boolean }
@@ -434,6 +454,8 @@ components:
           properties:
             new_session_tasks: { type: boolean }
             existing_session_tasks: { type: boolean }
+            session_reuse: { type: boolean }
+            project_cwd: { type: boolean }
             task_events: { type: boolean }
             cancel: { type: boolean }
             waiting_for_input: { type: boolean }

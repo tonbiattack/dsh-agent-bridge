@@ -1,3 +1,6 @@
+import { existsSync, realpathSync, statSync } from 'node:fs'
+import { isAbsolute, relative, resolve } from 'node:path'
+import { resolveAdapterRoute } from './config.ts'
 import { AdapterError, BridgeError, errorMessage } from './errors.ts'
 import type { TaskStore } from './store.ts'
 import type {
@@ -15,6 +18,8 @@ import { newDshSessionId, newId, nowIso, redactSecrets, sha256Hex, truncate } fr
 
 export interface SubmitNewRequest {
   workspaceId: string
+  /** Optional relative directory inside the workspace root; defaults to the root. */
+  cwd?: string | null
   prompt: string
   clientRequestId: string | null
   provider?: string | null
@@ -23,6 +28,8 @@ export interface SubmitNewRequest {
 
 export interface SubmitFollowUpRequest {
   prompt: string
+  /** Optional relative directory inside the workspace root; defaults to the session cwd. */
+  cwd?: string | null
   clientRequestId: string | null
   provider?: string | null
   model?: string | null
@@ -90,11 +97,11 @@ export class TaskManager {
 
   submitNew(request: SubmitNewRequest): SubmitResult {
     const workspace = this.requireAllowedWorkspace(request.workspaceId)
+    const cwd = this.resolveCwd(workspace, request.cwd ?? null)
     const prompt = this.validatePrompt(request.prompt)
     const clientRequestId = this.validateClientRequestId(request.clientRequestId)
-    const provider = this.validateRouteName(request.provider, 'provider')
-    const model = this.validateRouteName(request.model, 'model')
-    const fingerprint = this.fingerprint('new', workspace.id, null, prompt, provider, model)
+    const route = this.resolveRoute(request.provider, request.model)
+    const fingerprint = this.fingerprint('new', workspace.id, cwd, null, prompt, route.provider, route.model)
 
     if (clientRequestId !== null) {
       const replay = this.replayOrConflict(clientRequestId, fingerprint)
@@ -102,36 +109,45 @@ export class TaskManager {
     }
     this.assertQueueCapacity()
 
-    const sessionId = newDshSessionId()
+    // Reuse the most recent bridge session bound to this workspace and directory so
+    // successive tasks in one project continue the same DSH conversation.
+    const existing = this.store.findSessionForCwd(workspace.id, cwd)
+    const sessionId = existing?.id ?? newDshSessionId()
     const now = nowIso()
-    this.store.upsertSession({
-      id: sessionId,
-      workspaceId: workspace.id,
-      title: firstLine(prompt),
-      source: 'bridge',
-      now,
-    })
+    if (existing === null) {
+      this.store.upsertSession({
+        id: sessionId,
+        workspaceId: workspace.id,
+        cwd,
+        title: firstLine(prompt),
+        source: 'bridge',
+        now,
+      })
+    } else {
+      this.store.touchSession(sessionId, now)
+    }
     const created = this.store.createTask({
       id: newId('task'),
       status: 'queued',
       workspaceId: workspace.id,
       sessionId,
+      cwd,
       clientRequestId,
       requestFingerprint: fingerprint,
       prompt,
-      provider,
-      model,
+      provider: route.provider,
+      model: route.model,
       now,
       initialEvent: {
         type: 'task.created',
         data: { status: 'queued', workspace_id: workspace.id, session_id: sessionId },
       },
-    }, false)
+    }, existing !== null)
 
     if (created.outcome === 'replayed') return { task: created.task, replayed: true }
     if (created.outcome === 'conflict') throw idempotencyConflict(created.task)
     if (created.outcome === 'session_busy') throw sessionBusy(created.task)
-    this.logger.info('task queued', { taskId: created.task.id, sessionId, workspaceId: workspace.id })
+    this.logger.info('task queued', { taskId: created.task.id, sessionId, workspaceId: workspace.id, cwd })
     this.pump()
     return { task: this.store.getTaskOrThrow(created.task.id), replayed: false }
   }
@@ -142,9 +158,11 @@ export class TaskManager {
     const workspace = this.requireAllowedWorkspace(session.workspaceId)
     const prompt = this.validatePrompt(request.prompt)
     const clientRequestId = this.validateClientRequestId(request.clientRequestId)
-    const provider = this.validateRouteName(request.provider, 'provider')
-    const model = this.validateRouteName(request.model, 'model')
-    const fingerprint = this.fingerprint('followup', workspace.id, sessionId, prompt, provider, model)
+    const route = this.resolveRoute(request.provider, request.model)
+    const cwd = request.cwd === undefined || request.cwd === null
+      ? (session.cwd ?? workspace.cwd)
+      : this.resolveCwd(workspace, request.cwd)
+    const fingerprint = this.fingerprint('followup', workspace.id, cwd, sessionId, prompt, route.provider, route.model)
 
     if (clientRequestId !== null) {
       const replay = this.replayOrConflict(clientRequestId, fingerprint)
@@ -158,11 +176,12 @@ export class TaskManager {
       status: 'queued',
       workspaceId: workspace.id,
       sessionId,
+      cwd,
       clientRequestId,
       requestFingerprint: fingerprint,
       prompt,
-      provider,
-      model,
+      provider: route.provider,
+      model: route.model,
       now,
       initialEvent: {
         type: 'task.created',
@@ -232,6 +251,7 @@ export class TaskManager {
           merged.set(item.id, {
             id: item.id,
             workspaceId: workspace.id,
+            cwd: workspace.cwd,
             title: item.title,
             source: 'dsh',
             createdAt: item.updatedAt,
@@ -320,13 +340,16 @@ export class TaskManager {
     this.logger.info('task started', { taskId, sessionId: task.sessionId })
 
     try {
+      const route = this.resolveRoute(task.provider, task.model)
+      const cwd = this.resolveStoredCwd(workspace, task.cwd)
       const result = await this.adapter.run({
         taskId,
         sessionId: task.sessionId,
         workspace,
+        cwd,
         prompt: task.prompt,
-        provider: task.provider,
-        model: task.model,
+        provider: route.provider,
+        model: route.model,
         resumeSession: this.store.getSession(task.sessionId)?.dshSessionStarted ?? false,
         signal: controller.signal,
         emit: (type, data) => {
@@ -497,15 +520,81 @@ export class TaskManager {
     return workspace
   }
 
+  /** Re-validate a cwd persisted at submission time before spawning DSH. */
+  private resolveStoredCwd(workspace: Workspace, stored: string | null): string {
+    if (stored === null) return workspace.cwd
+    const rel = relative(workspace.cwd, stored)
+    if (rel.startsWith('..') || isAbsolute(rel)) {
+      throw new BridgeError('workspace_denied', 'stored cwd escapes the workspace root')
+    }
+    if (!existsSync(stored)) throw new BridgeError('workspace_denied', 'stored cwd no longer exists')
+    let real: string
+    try {
+      real = realpathSync.native(stored)
+    } catch (error) {
+      throw new BridgeError('workspace_denied', `cannot resolve stored cwd: ${errorMessage(error)}`)
+    }
+    const realRel = relative(workspace.cwd, real)
+    if (realRel.startsWith('..') || isAbsolute(realRel)) {
+      throw new BridgeError('workspace_denied', 'stored cwd resolves outside the workspace root')
+    }
+    if (!statSync(real).isDirectory()) throw new BridgeError('workspace_denied', 'stored cwd is not a directory')
+    return real
+  }
+
+  /**
+   * Resolve an optional relative directory inside the workspace root. Absolute
+   * paths, drive-relative paths, `..` escapes and junctions/symlinks pointing
+   * outside the root are rejected so a task cannot escape the allowlist.
+   */
+  private resolveCwd(workspace: Workspace, requested: string | null): string {
+    if (requested === null) return workspace.cwd
+    const trimmed = requested.trim()
+    if (trimmed === '' || trimmed === '.' || trimmed === './') return workspace.cwd
+    if (trimmed.includes('\u0000')) throw new BridgeError('invalid_request', 'cwd must not contain NUL bytes')
+    if (isAbsolute(trimmed) || /^[A-Za-z]:/.test(trimmed) || trimmed.startsWith('\\\\') || trimmed.startsWith('//')) {
+      throw new BridgeError('workspace_denied', 'cwd must be a relative path inside the workspace')
+    }
+    const candidate = resolve(workspace.cwd, trimmed)
+    const rel = relative(workspace.cwd, candidate)
+    if (rel === '' ) return workspace.cwd
+    if (rel.startsWith('..') || isAbsolute(rel)) {
+      throw new BridgeError('workspace_denied', 'cwd escapes the workspace root')
+    }
+    if (!existsSync(candidate)) throw new BridgeError('invalid_request', 'cwd does not exist')
+    let real: string
+    try {
+      real = realpathSync.native(candidate)
+    } catch (error) {
+      throw new BridgeError('invalid_request', `cannot resolve cwd: ${errorMessage(error)}`)
+    }
+    const realRel = relative(workspace.cwd, real)
+    if (realRel.startsWith('..') || isAbsolute(realRel)) {
+      throw new BridgeError('workspace_denied', 'cwd resolves outside the workspace root')
+    }
+    if (!statSync(real).isDirectory()) throw new BridgeError('invalid_request', 'cwd is not a directory')
+    return real
+  }
+
+  private resolveRoute(providerOverride: string | null | undefined, modelOverride: string | null | undefined): {
+    provider: string
+    model: string
+  } {
+    const provider = this.validateRouteName(providerOverride, 'provider')
+    const model = this.validateRouteName(modelOverride, 'model')
+    return resolveAdapterRoute(this.config.adapter, provider, model)
+  }
+
   private fingerprint(
     kind: 'new' | 'followup',
     workspaceId: string,
+    cwd: string,
     sessionId: string | null,
     prompt: string,
-    provider: string | null,
-    model: string | null,
+    provider: string,
+    model: string,
   ): string {
-    return sha256Hex(JSON.stringify({ kind, workspaceId, sessionId, prompt, provider, model }))
+    return sha256Hex(JSON.stringify({ kind, workspaceId, cwd, sessionId, prompt, provider, model }))
   }
 
   private validateRouteName(value: string | null | undefined, field: string): string | null {

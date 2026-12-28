@@ -10,18 +10,20 @@ import type { BridgeConfig } from '../src/types.ts'
 // Real DSH E2E. Opt in with DSH_BRIDGE_REAL_E2E=1 so the default test run never
 // spawns DSH or consumes model quota.
 //
-// The default route is OpenCode Go, which the DSH sdk profile must expose:
-//   dsh plugin --profile sdk add @sagmans/dsh-provider-extra@0.8.1
-//   dsh plugin --profile sdk add @mars-sea/dsh-commandcode-provider@0.18.0
+// The default route is Command Code, which the DSH sdk profile must expose:
+//   dsh plugin --profile sdk add @mars-sea/dsh-commandcode-provider@0.21.5
+// (0.21.4+ is required: it sends CommandCode-Session-Id, without which Command
+// Code answers 400 session_id_required.)
 // Override with DSH_BRIDGE_REAL_PROVIDER / DSH_BRIDGE_REAL_MODEL.
 const enabled = process.env.DSH_BRIDGE_REAL_E2E === '1'
-const provider = process.env.DSH_BRIDGE_REAL_PROVIDER?.trim() || 'opencode-go'
-const model = process.env.DSH_BRIDGE_REAL_MODEL?.trim() || 'deepseek-v4.1-flash'
+const provider = process.env.DSH_BRIDGE_REAL_PROVIDER?.trim() || 'commandcode'
+const model = process.env.DSH_BRIDGE_REAL_MODEL?.trim() || 'deepseek/deepseek-v4.1-flash'
 
 const adapterConfig: BridgeConfig['adapter'] = {
   kind: 'real',
   provider,
   model,
+  routes: {},
   dsh: {
     command: process.env.DSH_BRIDGE_REAL_COMMAND?.trim() || 'dsh',
     args: [],
@@ -60,9 +62,10 @@ test('real DSH adapter initializes, runs a prompt, and reports a trustworthy ter
       taskId: 'task_e2e',
       sessionId: `session-${randomUuid()}`,
       workspace,
+      cwd: dir,
       prompt: 'Reply with exactly the single word: pong',
-      provider: null,
-      model: null,
+      provider,
+      model,
       resumeSession: false,
       signal: controller.signal,
       emit: (type) => emitted.push(type),
