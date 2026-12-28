@@ -54,7 +54,7 @@ export class DshSdkAdapter implements DshAdapter {
     const connection = JsonRpcConnection.spawn({
       command: launch.command,
       args,
-      cwd: context.workspace.cwd,
+      cwd: context.cwd,
       env: { ...process.env, NO_COLOR: '1' },
     })
 
@@ -168,9 +168,9 @@ export class DshSdkAdapter implements DshAdapter {
 
     try {
       await connection.request('initialize', {
-        cwd: context.workspace.cwd,
-        provider: context.provider ?? this.config.provider,
-        model: context.model ?? this.config.model,
+        cwd: context.cwd,
+        provider: context.provider,
+        model: context.model,
         approvalRequests: true,
         capabilities: { userQuestions: false },
         ...(this.config.reasoningEffort === undefined ? {} : { reasoningEffort: this.config.reasoningEffort }),

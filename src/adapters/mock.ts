@@ -20,7 +20,13 @@ export class MockAdapter implements DshAdapter {
 
   async run(context: AdapterRunContext): Promise<AdapterResult> {
     const step = this.config.stepDelayMs
-    context.emit('turn.started', { adapter: 'mock' })
+    context.emit('turn.started', {
+      adapter: 'mock',
+      cwd: context.cwd,
+      provider: context.provider,
+      model: context.model,
+      resume: context.resumeSession,
+    })
     await this.wait(step, context)
     context.emit('assistant.message', { text: 'working' })
     await this.wait(step, context)

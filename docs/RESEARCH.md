@@ -116,7 +116,7 @@ dsh sdk
 
 ```powershell
 dsh plugin --profile sdk add "@sagmans/dsh-provider-extra@0.8.1"
-dsh plugin --profile sdk add "@mars-sea/dsh-commandcode-provider@0.18.0"
+dsh plugin --profile sdk add "@mars-sea/dsh-commandcode-provider@0.21.5"
 ```
 
 導入後は `dsh --profile sdk --dump-config` に `dsh-provider-extra` と

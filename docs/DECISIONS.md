@@ -68,7 +68,7 @@ MVP 時点の判断と理由。変更するときは日付と理由を追記す�
 ## モデルルート: DSH の外部 provider を使う
 
 - ブリッジ自身はモデル API を直接叩かない。DSH の sdk プロファイルに登録された
-  provider ルート（既定 `opencode-go`、任意で `commandcode` など）をそのまま使う。
+  provider ルート（既定 `commandcode`、任意で `opencode-go` など）をそのまま使う。
 - DSH の `llm-pi-ai` 設定だけではルートが登録されない。profile へ
   `@sagmans/dsh-provider-extra` / `@mars-sea/dsh-commandcode-provider` を
   `dsh plugin --profile sdk add` で入れる必要がある（資格情報は DSH のストア）。
@@ -78,6 +78,28 @@ MVP 時点の判断と理由。変更するときは日付と理由を追記す�
 - 既定を `deepseek-official` にしない理由: この環境では API キー未設定で
   `MISSING_CREDENTIAL` になり、実運用のルート（OpenCode Go / Command Code）と
   一致しないため。
+- 既定を `opencode-go` から `commandcode`（`deepseek/deepseek-v4.1-flash`）へ
+  切り替えた（Issue #16）。理由: OpenCode Go は解約済みで 403 になり、sdk プロファイル
+  には Command Code プラグインとキーが既に登録済みだった。解約や乗り換え時は
+  `adapter.provider` / `adapter.model` の設定変更だけで追従でき、コード変更は不要。
+  ルートごとの既定モデルと旧短名エイリアスは `adapter.routes` で上書きできる
+  （例: provider `commandcode` に旧名 `deepseek-v4.1-flash` を渡されても
+  `deepseek/deepseek-v4.1-flash` に写像し、400 を防ぐ）。`capabilities` は解決後の
+  既定 provider/model と `routes` を返す。
+
+## プロジェクト単位の cwd とセッション再利用（Issue #16）
+
+- タスク作成時に任意の相対 `cwd` を受け付け、許可ワークスペース配下のディレクトリを
+  DSH の作業ディレクトリにできる。絶対パス・ドライブ相対・UNC・NUL・`..` 脱出・
+  ワークスペース外を指すジャンクション/シンボリックリンクは拒否し、保存済み cwd も
+  起動前に再検証する。これにより `C:\apps` ワークスペースで `cwd: "dsh-agent-bridge"`
+  のようにリポジトリ直下の AGENTS.md 等を DSH に読ませられる。
+- `POST /v1/tasks` は同じ workspace + `cwd` の直近ブリッジセッションを再利用する
+  （session_id を永続化、DB の session 排他は従来どおり）。2 件目以降は同じ DSH
+  セッションへ `session/resume` するため会話とプロバイダ側プロンプトキャッシュが継続する。
+- 既存 DSH セッションの発見・再開（`session_discovery`）は行わない。過去に人間が使った
+  セッションの履歴・キャッシュは引き継げない。これは README に明記する。キャッシュが
+  実際に効いているかは provider 側の使用量表示（cached prompt tokens 等）で確認する。
 
 ## Issue #7（MCP / 完了通知）: 今回は採用しない
 

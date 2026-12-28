@@ -24,7 +24,7 @@ Museからtailnet内HTTPSへのアクセス、認証ヘッダー送信、JSON取
 | GET | /v1/tasks/{id}/events?after=... | カーソル付きイベント取得 |
 | POST | /v1/tasks/{id}/cancel | 停止要求 |
 
-POST body例: {"workspace_id":"demo","prompt":"テストを実行して結果を報告","client_request_id":"unique-id"}。既存セッションではworkspaceをセッションから解決。任意のローカルパスやシェルコマンドの直接実行APIは提供しない。
+POST body例: {"workspace_id":"demo","cwd":"dsh-agent-bridge","prompt":"テストを実行して結果を報告","client_request_id":"unique-id"}。`cwd` は省略可の相対ディレクトリで、許可ワークスペース配下のみ許可し脱出を拒否する。同じ workspace と `cwd` のタスクは直近のブリッジセッションを再利用して継続する。既存セッションでは workspace をセッションから解決。任意のローカルパスやシェルコマンドの直接実行APIは提供しない。
 受付は202 + task_id、session_id（未確定ならnull）。GETにはstatus, created_at, updated_at, session_id, result_summary, error, last_event_idを含める。エラーはcode/message/retryable。400/401/403/404/409/429/503を使い分ける。OpenAPI 3.1を実装と同期する。
 
 ## 状態・永続化
@@ -35,7 +35,7 @@ SQLite等のローカル永続化でtask/session対応、イベント、冪等�
 loopback bindを既定としTailscale Serve経由のみ公開、Funnel無効。tailnet ACLに加えて認証必須（高エントロピーのBearer token、環境変数等から読み込み、ローテーション可能）。読み取り/実行/停止スコープとworkspace allowlist、最小権限のOSユーザー。パスの正規化・シンボリックリンク/ジャンクションを考慮。DSHのsandbox・承認設定を迂回せず、危険な操作は既存ポリシーに従う。認証情報や機密出力をログに残さない。出力・リクエストサイズ、レート、保持期間を制限。外部AIに返すログは必要な範囲のみ。取得した第三者コンテンツを権限拡大の根拠としない。ローカル停止手段を設ける。
 
 ## 運用
-Windows起動時の常駐、設定サンプル、起動/停止・疎通確認手順、診断ログ、バックアップと削除手順。DSH未起動時は明確な503またはキュー待機（設定で明示）。モデル選定・自動切替はDSH側に委ねる。
+Windows起動時の常駐、設定サンプル、起動/停止・疎通確認手順、診断ログ、バックアップと削除手順。DSH未起動時は明確な503またはキュー待機（設定で明示）。モデル選定・自動切替はDSH側に委ねる。既定の provider/model は `adapter.provider` / `adapter.model` で切り替え可能とし、ルートごとの既定モデル・旧名エイリアスは `adapter.routes` で設定する。`capabilities` は実際の既定ルートを返す。
 
 ## MVP完了条件
 - 外部AIから許可済みworkspaceを列挙し、新規セッションへ指示、結果取得、同一セッションへの追加指示まで成功。

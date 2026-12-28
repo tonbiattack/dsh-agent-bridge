@@ -34,7 +34,7 @@ flowchart LR
     A["Cloud AI<br/>(Muse)"] -->|"HTTPS + Bearer<br/>(tailnet only)"| B["DSH Agent Bridge<br/>127.0.0.1:8787"]
     B -->|"stdio JSON-RPC"| C["DSH SDK runtime<br/>dsh --profile sdk"]
     C --> D["Workspace<br/>(allowlisted)"]
-    C --> E["Model route<br/>opencode-go / commandcode"]
+    C --> E["Model route<br/>commandcode (default) / OpenCode Go"]
 ```
 
 - The bridge never calls a model API itself — DSH does, through its configured provider routes.
@@ -50,8 +50,13 @@ flowchart LR
 - **Idempotency** — retries with the same `client_request_id` never run twice.
 - **Cancel** — queued tasks stop immediately; running tasks stop their DSH runtime
   and the persisted session can be resumed later.
-- **Provider routing** — use `opencode-go` by default, or override `provider` / `model`
-  per task (`commandcode`, etc.).
+- **Provider routing** — use `commandcode` by default, or override `provider` / `model`
+  per task (`opencode-go`, etc.). Legacy model names are mapped through configurable
+  route aliases, and the default route is a config-only change.
+- **Project-scoped work** — pass a relative `cwd` to run inside a repo beneath the
+  workspace root; escapes (`..`, absolute paths, junctions) are rejected.
+- **Session reuse** — tasks for the same workspace and `cwd` reuse the most recent
+  bridge session, so follow-up work continues the same DSH conversation and prompt cache.
 - **Defense in depth** — loopback bind, Bearer scopes, workspace allowlist, `realpath`
   normalization, secret redaction, and DSH approvals auto-rejected (no bypass).
 - **Zero runtime dependencies** — Node.js type stripping + `node:sqlite`; no build step.
@@ -66,11 +71,12 @@ flowchart LR
 | Credentials | provider keys in DSH's credential store (`%USERPROFILE%\.dsh\.credentials.yaml`) |
 | Network | Tailscale (Serve for HTTPS; **Funnel stays off**) |
 
-Install the provider routes into the `sdk` profile once:
+Install the provider route for the default `commandcode` backend into the `sdk` profile
+once (add the OpenCode Go plugin only if you use that route):
 
 ```powershell
-dsh plugin --profile sdk add "@sagmans/dsh-provider-extra@0.8.1"          # opencode-go
-dsh plugin --profile sdk add "@mars-sea/dsh-commandcode-provider@0.18.0"  # commandcode
+dsh plugin --profile sdk add "@mars-sea/dsh-commandcode-provider@0.21.5"  # commandcode (default)
+# optional: dsh plugin --profile sdk add "@sagmans/dsh-provider-extra@0.8.1"  # opencode-go
 dsh --profile sdk --dump-config   # expect llm-commandcode / dsh-provider-extra
 ```
 
@@ -122,6 +128,7 @@ curl -s https://<host>.<tailnet>.ts.net:8443/v1/tasks \
   -H "Content-Type: application/json" \
   -d '{
     "workspace_id": "demo",
+    "cwd": "dsh-agent-bridge",
     "prompt": "Summarize the open TODOs in this repository.",
     "client_request_id": "muse-20261207-001"
   }'
@@ -166,9 +173,11 @@ Per-task model override:
 }
 ```
 
-Omitted fields fall back to `adapter.provider` / `adapter.model`.
-Keep them identical when replaying the same `client_request_id`, otherwise the bridge
-returns `409 idempotency_conflict`.
+Omitted fields fall back to `adapter.provider` / `adapter.model`. `cwd` is optional and
+must be a relative directory inside the workspace root; tasks for the same workspace and
+`cwd` reuse the most recent bridge session (and resume it), so each project gets its own
+conversation. Keep `provider` / `model` / `cwd` identical when replaying the same
+`client_request_id`, otherwise the bridge returns `409 idempotency_conflict`.
 
 ### Task states
 
@@ -220,7 +229,8 @@ See [`config.example.json`](config.example.json).
 | `auth.requestsPerMinute` | per-token request rate |
 | `workspaces[]` | `id`, `path`, `allowed` — `id` is the API value |
 | `adapter.kind` | `real` (DSH SDK) or `mock` (tests) |
-| `adapter.provider` / `model` | default DSH route (`opencode-go` / `deepseek-v4.1-flash`) |
+| `adapter.provider` / `model` | default DSH route (`commandcode` / `deepseek/deepseek-v4.1-flash`) |
+| `adapter.routes` | per-provider `defaultModel` and `aliases` (short model names to canonical ids) |
 | `adapter.dsh.command` | override if `dsh` is not resolvable |
 | `adapter.dsh.patch` | extra DSH profile patch (e.g. enabling the credential store) |
 | `limits.*` | concurrency, queue size, prompt length, event retention |
@@ -261,8 +271,8 @@ npm run test:real  # real DSH E2E (set DSH_BRIDGE_REAL_E2E=1)
 
 ```powershell
 $env:DSH_BRIDGE_REAL_E2E = "1"
-$env:DSH_BRIDGE_REAL_PROVIDER = "commandcode"                 # optional
-$env:DSH_BRIDGE_REAL_MODEL = "stealth/glyph-cluster:free"     # optional
+$env:DSH_BRIDGE_REAL_PROVIDER = "commandcode"
+$env:DSH_BRIDGE_REAL_MODEL = "deepseek/deepseek-v4.1-flash"
 npm run test:real
 ```
 
@@ -287,6 +297,11 @@ test/           node:test unit, API, and real E2E suites
 
 - Running turns are cancelled by terminating the DSH SDK process (the SDK has no
   per-turn cancel); sessions are resumed on the next instruction.
+- Session reuse applies to sessions created by the bridge. Pre-existing DSH sessions
+  are not discovered or resumed (`session_discovery` is false), so their history and
+  provider-side cache cannot be inherited; a project's first bridge task starts fresh.
+  Provider cache usage can be checked in the provider's usage dashboard (e.g. cached
+  prompt tokens on Command Code) after the second task in the same project.
 - Approval-requiring actions cannot run, because approvals are auto-rejected.
 - Tasks active during a bridge restart become `interrupted`; no automatic retry.
 - No token streaming — poll the events endpoint.

@@ -36,6 +36,8 @@ export interface TaskRecord {
   status: TaskStatus
   workspaceId: string
   sessionId: string
+  /** Absolute directory (inside the workspace root) this task runs in. */
+  cwd: string | null
   clientRequestId: string | null
   requestFingerprint: string
   prompt: string
@@ -65,6 +67,8 @@ export interface TaskEventRecord {
 export interface SessionRecord {
   id: string
   workspaceId: string
+  /** Absolute directory this session is bound to; null for legacy/discovered rows. */
+  cwd: string | null
   title: string | null
   source: 'bridge' | 'dsh'
   createdAt: string
@@ -127,10 +131,18 @@ export interface MockAdapterConfig {
   stepDelayMs: number
 }
 
+export interface ProviderRouteConfig {
+  /** Model used when a task names this provider without an explicit model. */
+  defaultModel?: string
+  /** Legacy or short model names mapped to the provider's canonical model id. */
+  aliases?: Record<string, string>
+}
+
 export interface AdapterConfig {
   kind: 'real' | 'mock'
   provider: string
   model: string
+  routes: Record<string, ProviderRouteConfig>
   reasoningEffort?: string
   maxTokens?: number
   dsh: DshLaunchConfig
@@ -169,11 +181,13 @@ export interface AdapterRunContext {
   taskId: string
   sessionId: string
   workspace: Workspace
+  /** Resolved working directory: a validated subdirectory of the workspace root. */
+  cwd: string
   prompt: string
-  /** Per-task route override; falls back to the configured provider. */
-  provider: string | null
-  /** Per-task model override; falls back to the configured model. */
-  model: string | null
+  /** Effective provider, already resolved through the configured route table. */
+  provider: string
+  /** Effective model id, already resolved through the configured route table. */
+  model: string
   /** False when this task creates the DSH session, true when it continues one. */
   resumeSession: boolean
   signal: AbortSignal

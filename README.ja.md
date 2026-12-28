@@ -33,7 +33,7 @@ flowchart LR
     A["クラウド AI<br/>(Muse)"] -->|"HTTPS + Bearer<br/>(tailnet 内のみ)"| B["DSH Agent Bridge<br/>127.0.0.1:8787"]
     B -->|"stdio JSON-RPC"| C["DSH SDK ランタイム<br/>dsh --profile sdk"]
     C --> D["ワークスペース<br/>(許可制)"]
-    C --> E["モデルルート<br/>opencode-go / commandcode"]
+    C --> E["モデルルート<br/>commandcode（既定） / OpenCode Go"]
 ```
 
 - ブリッジ自身はモデル API を呼びません。呼ぶのは DSH で、DSH に設定した provider ルートを使います。
@@ -47,7 +47,9 @@ flowchart LR
 - **永続化** — SQLite にタスク・セッション・カーソル付きイベントを保存
 - **冪等性** — 同じ `client_request_id` の再送で二重実行しない
 - **キャンセル** — 待機中は即時、実行中は DSH ランタイムを停止し、セッションは次回再開
-- **provider ルーティング** — 既定は `opencode-go`。タスク単位で `provider` / `model` を上書き可能（`commandcode` など）
+- **provider ルーティング** — 既定は `commandcode`。タスク単位で `provider` / `model` を上書き可能（`opencode-go` など）。旧モデル名は設定可能なエイリアスで正規化され、既定ルートの切り替えは設定変更だけで済みます
+- **プロジェクト単位の作業** — ワークスペース直下の相対 `cwd` を指定してリポジトリ内で実行できます。`..`・絶対パス・ジャンクション経由の脱出は拒否されます
+- **セッション再利用** — 同じワークスペースと `cwd` のタスクは直近のブリッジセッションを再利用し、同じ DSH 会話・プロンプトキャッシュを継続します
 - **多層防御** — ループバック bind、Bearer スコープ、ワークスペース allowlist、`realpath` 正規化、秘密情報の伏せ字、DSH 承認の自動拒否（バイパスしない）
 - **実行時依存ゼロ** — Node.js の型ストリッピングと `node:sqlite`。ビルド不要
 
@@ -61,11 +63,11 @@ flowchart LR
 | 認証情報 | DSH の資格情報ストア（`%USERPROFILE%\.dsh\.credentials.yaml`）に provider のキーがあること |
 | ネットワーク | Tailscale（Serve で HTTPS 公開。**Funnel は使わない**） |
 
-`provider` ルートは初回だけ `sdk` プロファイルへ導入します。
+既定の `commandcode` ルートだけを初回に `sdk` プロファイルへ導入します（OpenCode Go を使う場合のみ追加）。
 
 ```powershell
-dsh plugin --profile sdk add "@sagmans/dsh-provider-extra@0.8.1"          # opencode-go
-dsh plugin --profile sdk add "@mars-sea/dsh-commandcode-provider@0.18.0"  # commandcode
+dsh plugin --profile sdk add "@mars-sea/dsh-commandcode-provider@0.21.5"  # commandcode（既定）
+# 任意: dsh plugin --profile sdk add "@sagmans/dsh-provider-extra@0.8.1"  # opencode-go
 dsh --profile sdk --dump-config   # llm-commandcode / dsh-provider-extra が見えること
 ```
 
@@ -117,6 +119,7 @@ curl -s https://<host>.<tailnet>.ts.net:8443/v1/tasks \
   -H "Content-Type: application/json" \
   -d '{
     "workspace_id": "demo",
+    "cwd": "dsh-agent-bridge",
     "prompt": "このリポジトリの未対応 TODO を要約して",
     "client_request_id": "muse-20261207-001"
   }'
@@ -161,9 +164,7 @@ curl -s https://<host>.<tailnet>.ts.net:8443/v1/sessions/$SESSION_ID/tasks \
 }
 ```
 
-省略時は `adapter.provider` / `adapter.model` が使われます。
-同じ `client_request_id` で再送するときは `provider` / `model` も同じ値にしてください
-（違う値は `409 idempotency_conflict`）。
+省略時は `adapter.provider` / `adapter.model` が使われます。`cwd` は任意で、ワークスペース直下の相対ディレクトリのみ指定できます。同じワークスペースと `cwd` のタスクは直近のブリッジセッションを再利用して再開するため、プロジェクトごとに会話が分かれます。同じ `client_request_id` で再送するときは `provider` / `model` / `cwd` も同じ値にしてください（違う値は `409 idempotency_conflict`）。
 
 ### タスクの状態
 
@@ -215,7 +216,8 @@ queued ──▶ running ──▶ succeeded
 | `auth.requestsPerMinute` | トークンごとのレート制限 |
 | `workspaces[]` | `id` / `path` / `allowed`。`id` が API の値 |
 | `adapter.kind` | `real`（DSH SDK）または `mock`（テスト用） |
-| `adapter.provider` / `model` | 既定の DSH ルート（`opencode-go` / `deepseek-v4.1-flash`） |
+| `adapter.provider` / `model` | 既定の DSH ルート（`commandcode` / `deepseek/deepseek-v4.1-flash`） |
+| `adapter.routes` | provider ごとの `defaultModel` と `aliases`（短いモデル名の正規化） |
 | `adapter.dsh.command` | `dsh` が解決できない場合の上書き |
 | `adapter.dsh.patch` | DSH プロファイルへ当てる追加パッチ |
 | `limits.*` | 同時実行数・キュー長・プロンプト長・イベント保持数 |
@@ -254,8 +256,8 @@ npm run test:real  # 実 DSH の E2E（DSH_BRIDGE_REAL_E2E=1）
 
 ```powershell
 $env:DSH_BRIDGE_REAL_E2E = "1"
-$env:DSH_BRIDGE_REAL_PROVIDER = "commandcode"                 # 任意
-$env:DSH_BRIDGE_REAL_MODEL = "stealth/glyph-cluster:free"     # 任意
+$env:DSH_BRIDGE_REAL_PROVIDER = "commandcode"
+$env:DSH_BRIDGE_REAL_MODEL = "deepseek/deepseek-v4.1-flash"
 npm run test:real
 ```
 
@@ -279,6 +281,7 @@ test/             node:test の単体・API・実 E2E
 ## 既知の制限
 
 - 実行中のターンは DSH SDK プロセスの終了で止めます（SDK にターン単位のキャンセルが無いため）。セッションは次の指示で再開します。
+- セッション再利用はブリッジが作ったセッションが対象です。既存の DSH セッションは発見・再開しない（`session_discovery` は false）ため、その会話履歴とプロバイダ側キャッシュは引き継げません。プロジェクト最初のタスクは新規セッションになります。2 件目以降でキャッシュが効いているかは provider の使用量表示（Command Code の cached prompt tokens など）で確認できます。
 - 承認が必要な操作は実行できません（承認は自動拒否）。
 - ブリッジ再起動時に実行中だったタスクは `interrupted` になり、自動再試行はしません。
 - トークンストリーミングはしません。イベント API をポーリングしてください。

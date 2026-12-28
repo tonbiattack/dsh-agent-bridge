@@ -14,6 +14,7 @@ interface TaskRow {
   status: string
   workspace_id: string
   session_id: string
+  cwd: string | null
   client_request_id: string | null
   request_fingerprint: string
   prompt: string
@@ -41,6 +42,7 @@ interface EventRow {
 interface SessionRow {
   id: string
   workspace_id: string
+  cwd: string | null
   title: string | null
   source: string
   created_at: string
@@ -54,6 +56,7 @@ export interface CreateTaskInput {
   status: TaskStatus
   workspaceId: string
   sessionId: string
+  cwd: string | null
   clientRequestId: string | null
   requestFingerprint: string
   prompt: string
@@ -117,6 +120,7 @@ export class TaskStore {
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY,
         workspace_id TEXT NOT NULL,
+        cwd TEXT,
         title TEXT,
         source TEXT NOT NULL,
         created_at TEXT NOT NULL,
@@ -129,6 +133,7 @@ export class TaskStore {
         status TEXT NOT NULL,
         workspace_id TEXT NOT NULL,
         session_id TEXT NOT NULL,
+        cwd TEXT,
         client_request_id TEXT,
         request_fingerprint TEXT NOT NULL,
         prompt TEXT NOT NULL,
@@ -163,6 +168,9 @@ export class TaskStore {
       // Databases created by 0.1.0 before the column existed.
       this.db.exec('ALTER TABLE sessions ADD COLUMN dsh_session_started INTEGER NOT NULL DEFAULT 0')
     }
+    if (!sessionColumns.some((column) => column.name === 'cwd')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN cwd TEXT')
+    }
     const taskColumns = this.db.prepare('PRAGMA table_info(tasks)').all() as Array<{ name: string }>
     if (!taskColumns.some((column) => column.name === 'provider')) {
       this.db.exec('ALTER TABLE tasks ADD COLUMN provider TEXT')
@@ -170,6 +178,10 @@ export class TaskStore {
     if (!taskColumns.some((column) => column.name === 'model')) {
       this.db.exec('ALTER TABLE tasks ADD COLUMN model TEXT')
     }
+    if (!taskColumns.some((column) => column.name === 'cwd')) {
+      this.db.exec('ALTER TABLE tasks ADD COLUMN cwd TEXT')
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_workspace_cwd ON sessions(workspace_id, cwd, updated_at)')
   }
 
   private transaction<T>(work: () => T): T {
@@ -211,14 +223,15 @@ export class TaskStore {
 
       this.db.prepare(`
         INSERT INTO tasks (
-          id, status, workspace_id, session_id, client_request_id, request_fingerprint,
+          id, status, workspace_id, session_id, cwd, client_request_id, request_fingerprint,
           prompt, provider, model, created_at, updated_at, last_event_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
       `).run(
         input.id,
         input.status,
         input.workspaceId,
         input.sessionId,
+        input.cwd,
         input.clientRequestId,
         input.requestFingerprint,
         input.prompt,
@@ -388,6 +401,7 @@ export class TaskStore {
   upsertSession(input: {
     id: string
     workspaceId: string
+    cwd?: string | null
     title?: string | null
     source: 'bridge' | 'dsh'
     now: string
@@ -396,11 +410,12 @@ export class TaskStore {
     const existing = this.getSession(input.id)
     if (existing === null) {
       this.db.prepare(`
-        INSERT INTO sessions (id, workspace_id, title, source, created_at, updated_at, last_task_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO sessions (id, workspace_id, cwd, title, source, created_at, updated_at, last_task_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         input.id,
         input.workspaceId,
+        input.cwd ?? null,
         input.title ?? null,
         input.source,
         input.now,
@@ -409,11 +424,20 @@ export class TaskStore {
       )
     } else {
       this.db.prepare(`
-        UPDATE sessions SET title = COALESCE(?, title), updated_at = ?, last_task_id = COALESCE(?, last_task_id)
+        UPDATE sessions
+        SET cwd = COALESCE(?, cwd), title = COALESCE(?, title), updated_at = ?, last_task_id = COALESCE(?, last_task_id)
         WHERE id = ?
-      `).run(input.title ?? null, input.now, input.lastTaskId ?? null, input.id)
+      `).run(input.cwd ?? null, input.title ?? null, input.now, input.lastTaskId ?? null, input.id)
     }
     return this.getSessionOrThrow(input.id)
+  }
+
+  /** Most recently updated session bound to this workspace and working directory. */
+  findSessionForCwd(workspaceId: string, cwd: string): SessionRecord | null {
+    const row = this.db.prepare(
+      'SELECT * FROM sessions WHERE workspace_id = ? AND cwd = ? AND source = \'bridge\' ORDER BY updated_at DESC LIMIT 1',
+    ).get(workspaceId, cwd) as SessionRow | undefined
+    return row === undefined ? null : mapSession(row)
   }
 
   getSessionOrThrow(id: string): SessionRecord {
@@ -445,6 +469,7 @@ function mapTask(row: TaskRow): TaskRecord {
     status: row.status as TaskStatus,
     workspaceId: row.workspace_id,
     sessionId: row.session_id,
+    cwd: row.cwd,
     clientRequestId: row.client_request_id,
     requestFingerprint: row.request_fingerprint,
     prompt: row.prompt,
@@ -485,6 +510,7 @@ function mapSession(row: SessionRow): SessionRecord {
   return {
     id: row.id,
     workspaceId: row.workspace_id,
+    cwd: row.cwd,
     title: row.title,
     source: row.source as 'bridge' | 'dsh',
     createdAt: row.created_at,

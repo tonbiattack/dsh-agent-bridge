@@ -12,6 +12,7 @@ function input(overrides: Partial<CreateTaskInput> = {}): CreateTaskInput {
     status: 'queued',
     workspaceId: 'demo',
     sessionId: 'session-1',
+    cwd: 'C:/work/demo',
     clientRequestId: null,
     requestFingerprint: 'fp-1',
     prompt: 'hello',

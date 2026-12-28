@@ -30,8 +30,16 @@
   ],
   "adapter": {
     "kind": "real",
-    "provider": "opencode-go",
-    "model": "deepseek-v4.1-flash",
+    "provider": "commandcode",
+    "model": "deepseek/deepseek-v4.1-flash",
+    "routes": {
+      "commandcode": {
+        "defaultModel": "deepseek/deepseek-v4.1-flash",
+        "aliases": {
+          "deepseek-v4.1-flash": "deepseek/deepseek-v4.1-flash"
+        }
+      }
+    },
     "dsh": {
       "command": "dsh",
       "args": [],

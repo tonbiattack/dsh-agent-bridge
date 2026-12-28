@@ -121,6 +121,7 @@ export function taskView(task: TaskRecord): Record<string, unknown> {
     status: task.status,
     workspace_id: task.workspaceId,
     session_id: task.sessionId,
+    cwd: task.cwd,
     client_request_id: task.clientRequestId,
     provider: task.provider,
     model: task.model,
